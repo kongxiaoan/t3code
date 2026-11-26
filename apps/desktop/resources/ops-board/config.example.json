@@ -3,6 +3,7 @@
   "gitlab_host": "gitlab.example.com",
   "gitlab_user": "your-gitlab-username",
   "gitlab_aliases": [],
+  "gitlab_migrate_from": [],
   "feishu_open_id": "ou_xxx",
   "feishu_name": "你的飞书名字",
   "refresh_seconds": 180,
