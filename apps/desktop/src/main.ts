@@ -81,6 +81,7 @@ import * as DesktopWindow from "./window/DesktopWindow.ts";
 import * as DesktopWslBackend from "./wsl/DesktopWslBackend.ts";
 import * as DesktopWslEnvironment from "./wsl/DesktopWslEnvironment.ts";
 import * as DesktopWslServerTree from "./wsl/DesktopWslServerTree.ts";
+import { startOpsBoard } from "./app/DesktopOpsBoard.ts";
 
 if (process.argv.includes("--version")) {
   try {
@@ -255,5 +256,13 @@ const layerDesktopRuntime = layerDesktopClerk.pipe(
   ),
   Layer.provideMerge(DesktopPreReadyPlatform.layer),
 );
+
+void Electron.app
+  .whenReady()
+  .then(() =>
+    startOpsBoard({ dirname: __dirname, resourcesPath: process.resourcesPath }).catch(
+      () => undefined,
+    ),
+  );
 
 DesktopApp.program.pipe(Effect.provide(layerDesktopRuntime), NodeRuntime.runMain);

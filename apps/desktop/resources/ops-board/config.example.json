@@ -1,0 +1,20 @@
+{
+  "port": 7788,
+  "gitlab_host": "gitlab.example.com",
+  "gitlab_user": "your-gitlab-username",
+  "gitlab_aliases": [],
+  "feishu_open_id": "ou_xxx",
+  "feishu_name": "你的飞书名字",
+  "refresh_seconds": 180,
+  "feishu_chats": 14,
+  "feishu_hours": 48,
+  "projects": [
+    {
+      "path": "group/project",
+      "dir": "/absolute/path/to/project",
+      "short": "proj",
+      "review_all": true
+    }
+  ],
+  "default_dir": "/absolute/path/to/project"
+}

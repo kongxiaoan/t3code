@@ -1,0 +1,609 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>工作看板</title>
+    <style>
+      :root {
+        --bg: #f6f5f2;
+        --panel: #ffffff;
+        --line: #e4e1da;
+        --text: #1d1c1a;
+        --sub: #6b675f;
+        --faint: #9a958b;
+        --ok: #1f7a4d;
+        --ok-bg: #e3f3ea;
+        --warn: #9a5b00;
+        --warn-bg: #fbefd9;
+        --bad: #b3261e;
+        --bad-bg: #fbe4e1;
+        --todo: #5a3fc0;
+        --todo-bg: #ece7fb;
+        --muted-bg: #efede8;
+        --accent: #2f5bd3;
+        --accent-text: #fff;
+        --shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          --bg: #161615;
+          --panel: #1f1f1d;
+          --line: #33322f;
+          --text: #ecebe7;
+          --sub: #a5a19a;
+          --faint: #75716a;
+          --ok: #6fcf9b;
+          --ok-bg: #1d3328;
+          --warn: #f0b45a;
+          --warn-bg: #3a2c15;
+          --bad: #ff8a80;
+          --bad-bg: #3d1f1c;
+          --todo: #b8a6ff;
+          --todo-bg: #2b2547;
+          --muted-bg: #2a2927;
+          --accent: #6d8ff0;
+          --accent-text: #0d1020;
+          --shadow: none;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          13px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          "PingFang SC",
+          "Helvetica Neue",
+          sans-serif;
+      }
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 5;
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        padding: 10px 16px;
+        background: var(--bg);
+        border-bottom: 1px solid var(--line);
+        flex-wrap: wrap;
+      }
+      h1 {
+        font-size: 15px;
+        margin: 0;
+        font-weight: 600;
+      }
+      .stats {
+        display: flex;
+        gap: 14px;
+        color: var(--sub);
+      }
+      .stats b {
+        color: var(--text);
+        font-weight: 600;
+      }
+      .stats .hot b {
+        color: var(--bad);
+      }
+      .spacer {
+        flex: 1;
+      }
+      button {
+        font: inherit;
+        border: 1px solid var(--line);
+        background: var(--panel);
+        color: var(--text);
+        border-radius: 6px;
+        padding: 4px 10px;
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: var(--faint);
+      }
+      button.primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--accent-text);
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      .filters {
+        display: flex;
+        gap: 6px;
+      }
+      .filters button.on {
+        background: var(--text);
+        color: var(--bg);
+        border-color: var(--text);
+      }
+      .board {
+        display: grid;
+        grid-auto-flow: column;
+        grid-auto-columns: minmax(290px, 1fr);
+        gap: 12px;
+        padding: 12px 16px 40px;
+        overflow-x: auto;
+        align-items: start;
+      }
+      .col {
+        background: transparent;
+        min-width: 0;
+      }
+      .col h2 {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--sub);
+        margin: 2px 2px 8px;
+        display: flex;
+        gap: 6px;
+        align-items: baseline;
+      }
+      .col h2 .n {
+        color: var(--faint);
+        font-weight: 500;
+      }
+      .col h2 .hint {
+        font-weight: 400;
+        color: var(--faint);
+        margin-left: auto;
+        font-size: 11px;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 9px 10px;
+        margin-bottom: 8px;
+        box-shadow: var(--shadow);
+      }
+      .card.hot {
+        border-left: 3px solid var(--bad);
+      }
+      .top {
+        display: flex;
+        gap: 6px;
+        align-items: baseline;
+        color: var(--faint);
+        font-size: 11px;
+      }
+      .proj {
+        font-weight: 600;
+        color: var(--sub);
+      }
+      .age {
+        margin-left: auto;
+      }
+      .title {
+        margin: 3px 0 4px;
+        font-weight: 500;
+        word-break: break-word;
+      }
+      .title a {
+        color: inherit;
+        text-decoration: none;
+      }
+      .title a:hover {
+        text-decoration: underline;
+      }
+      .reason {
+        color: var(--sub);
+        font-size: 12px;
+      }
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        margin: 6px 0 0;
+      }
+      .chip {
+        font-size: 11px;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: var(--muted-bg);
+        color: var(--sub);
+      }
+      .chip.ok {
+        background: var(--ok-bg);
+        color: var(--ok);
+      }
+      .chip.warn {
+        background: var(--warn-bg);
+        color: var(--warn);
+      }
+      .chip.bad {
+        background: var(--bad-bg);
+        color: var(--bad);
+      }
+      .chip.todo {
+        background: var(--todo-bg);
+        color: var(--todo);
+      }
+      .excerpt {
+        margin-top: 6px;
+        padding: 6px 8px;
+        background: var(--muted-bg);
+        border-radius: 6px;
+        color: var(--sub);
+        font-size: 12px;
+        white-space: pre-wrap;
+        max-height: 96px;
+        overflow: hidden;
+      }
+      .acts {
+        display: flex;
+        gap: 6px;
+        margin-top: 8px;
+        flex-wrap: wrap;
+      }
+      .acts button {
+        padding: 2px 9px;
+        font-size: 12px;
+      }
+      .sess {
+        display: flex;
+        gap: 6px;
+        align-items: baseline;
+      }
+      .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--faint);
+        flex: none;
+        transform: translateY(-1px);
+      }
+      .dot.running {
+        background: var(--ok);
+      }
+      .dot.waiting {
+        background: var(--warn);
+      }
+      .empty {
+        color: var(--faint);
+        padding: 8px 2px;
+        font-size: 12px;
+      }
+      .errors {
+        margin: 8px 16px 0;
+        padding: 8px 10px;
+        border-radius: 6px;
+        background: var(--warn-bg);
+        color: var(--warn);
+        font-size: 12px;
+        white-space: pre-wrap;
+      }
+      dialog {
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--panel);
+        color: var(--text);
+        padding: 16px;
+        width: min(720px, calc(100vw - 32px));
+      }
+      dialog::backdrop {
+        background: rgba(0, 0, 0, 0.35);
+      }
+      dialog h3 {
+        margin: 0 0 4px;
+        font-size: 14px;
+      }
+      dialog .where {
+        color: var(--sub);
+        font-size: 12px;
+        margin-bottom: 8px;
+      }
+      dialog textarea {
+        width: 100%;
+        min-height: 220px;
+        font:
+          12px/1.5 ui-monospace,
+          Menlo,
+          monospace;
+        color: var(--text);
+        background: var(--bg);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 8px;
+        resize: vertical;
+      }
+      dialog select {
+        font: inherit;
+        color: var(--text);
+        background: var(--bg);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 3px 6px;
+      }
+      dialog .row {
+        display: flex;
+        gap: 8px;
+        justify-content: flex-end;
+        margin-top: 10px;
+        align-items: center;
+      }
+      #toast {
+        position: fixed;
+        bottom: 16px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: var(--text);
+        color: var(--bg);
+        padding: 8px 14px;
+        border-radius: 8px;
+        font-size: 12px;
+        display: none;
+        z-index: 20;
+        max-width: calc(100vw - 32px);
+      }
+      .embedded h1,
+      .embedded #openT3 {
+        display: none;
+      }
+      @media (max-width: 700px) {
+        .board {
+          grid-auto-flow: row;
+          grid-auto-columns: auto;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>工作看板</h1>
+      <div class="stats" id="stats"></div>
+      <div class="spacer"></div>
+      <div class="filters" id="filters"></div>
+      <span id="updated" style="color: var(--faint); font-size: 12px"></span>
+      <button id="refresh">刷新</button>
+      <button id="openT3">打开 T3</button>
+    </header>
+    <div id="errors"></div>
+    <main class="board" id="board"></main>
+
+    <dialog id="dlg">
+      <h3 id="dlgTitle"></h3>
+      <div class="where">
+        在
+        <select id="dlgDir"></select>
+        下开一个新的 T3 会话，消息可以先改：
+      </div>
+      <textarea id="dlgPrompt"></textarea>
+      <div class="row">
+        <button id="dlgCancel">取消</button>
+        <button class="primary" id="dlgGo">允许，开会话</button>
+      </div>
+    </dialog>
+    <div id="toast"></div>
+
+    <script>
+      const TOKEN = "__TOKEN__";
+      if (window.top !== window.self) document.documentElement.classList.add("embedded");
+      const COLS = [
+        { key: "act", name: "需要我处理", hint: "审查 · 修复 · 回复" },
+        { key: "merge", name: "可以合并", hint: "已批准 / 我的且 CI 过" },
+        { key: "wait", name: "等别人", hint: "作者 · 其他审查人 · CI" },
+        { key: "issue", name: "我的 Issue" },
+        { key: "feishu", name: "飞书动态", hint: "最近活跃，无需回复" },
+        { key: "draft", name: "草稿" },
+        { key: "other", name: "其他 MR", hint: "没请我审" },
+        { key: "sessions", name: "T3 会话", hint: "运行中 · 等回答 · 看板开的" },
+      ];
+      let data = { items: [], sessions: [] },
+        filter = "all",
+        dirs = [],
+        pending = null;
+      try {
+        filter = localStorage.getItem("board.filter") || "all";
+      } catch {}
+
+      const $ = (s) => document.querySelector(s);
+      const esc = (s) =>
+        String(s ?? "").replace(
+          /[&<>"']/g,
+          (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+        );
+      function age(iso) {
+        if (!iso) return "";
+        const m = (Date.now() - new Date(iso).getTime()) / 60000;
+        if (isNaN(m)) return "";
+        if (m < 60) return Math.max(1, Math.round(m)) + " 分钟前";
+        if (m < 1440) return Math.round(m / 60) + " 小时前";
+        return Math.round(m / 1440) + " 天前";
+      }
+      function toast(t, ms = 3500) {
+        const el = $("#toast");
+        el.textContent = t;
+        el.style.display = "block";
+        clearTimeout(el._t);
+        el._t = setTimeout(() => (el.style.display = "none"), ms);
+      }
+      async function post(path, body) {
+        const r = await fetch(path, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Board-Token": TOKEN },
+          body: JSON.stringify(body || {}),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.error || r.statusText);
+        return j;
+      }
+
+      function card(it) {
+        const hot = it.col === "act";
+        const acts =
+          (it.actions || [])
+            .map(
+              (a, i) =>
+                `<button data-id="${esc(it.id)}" data-a="${i}" class="${a.primary ? "primary" : ""}">${esc(a.label)}</button>`,
+            )
+            .join("") + `<button data-id="${esc(it.id)}" data-a="custom">自定义…</button>`;
+        return `<div class="card ${hot ? "hot" : ""}">
+    <div class="top"><span class="proj">${esc(it.project)}</span><span>${esc(it.ref)}</span><span>${esc(it.author)}</span><span class="age">${age(it.updated)}</span></div>
+    <div class="title">${it.url ? `<a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a>` : esc(it.title)}</div>
+    <div class="reason">${esc(it.reason)}</div>
+    ${it.chips?.length ? `<div class="chips">${it.chips.map((c) => `<span class="chip ${esc(c.c)}">${esc(c.t)}</span>`).join("")}</div>` : ""}
+    ${it.excerpt ? `<div class="excerpt">${esc(it.excerpt)}</div>` : ""}
+    <div class="acts">${acts}</div>
+  </div>`;
+      }
+      function sessCard(s) {
+        return `<div class="card"><div class="sess"><span class="dot ${esc(s.status)}"></span><div style="min-width:0">
+    <div class="title" style="margin:0">${esc(s.title || s.id)}</div>
+    <div class="top"><span class="proj">${esc(s.project)}</span><span>${esc({ running: "运行中", waiting: "等你回答", completed: "已完成", idle: "空闲" }[s.status] || s.status || "")}</span>${s.from_board ? "<span>· 看板开的</span>" : ""}</div>
+  </div></div></div>`;
+      }
+
+      function render() {
+        const items = data.items.filter(
+          (it) =>
+            filter === "all" || (filter === "gitlab" ? it.kind !== "feishu" : it.kind === filter),
+        );
+        const by = Object.fromEntries(COLS.map((c) => [c.key, []]));
+        for (const it of items) (by[it.col] || by.wait).push(it);
+        const prio = (it) => {
+          const l = (it.chips || []).map((c) => c.t).join(" ");
+          const m = l.match(/priority::p(\d)/);
+          return m ? +m[1] : 9;
+        };
+        for (const k in by)
+          by[k].sort(
+            (a, b) =>
+              (k === "issue" ? prio(a) - prio(b) : 0) ||
+              new Date(b.updated || 0) - new Date(a.updated || 0),
+          );
+        $("#board").innerHTML = COLS.map((c) => {
+          const list = c.key === "sessions" ? data.sessions : by[c.key];
+          if (
+            c.key !== "sessions" &&
+            c.key !== "act" &&
+            !list.length &&
+            (c.key === "draft" || c.key === "feishu" || c.key === "other")
+          )
+            return "";
+          const body = list.length
+            ? list.map(c.key === "sessions" ? sessCard : card).join("")
+            : `<div class="empty">${c.key === "act" ? "没有要你处理的 🎉" : "空"}</div>`;
+          return `<section class="col"><h2>${esc(c.name)} <span class="n">${list.length}</span>${c.hint ? `<span class="hint">${esc(c.hint)}</span>` : ""}</h2>${body}</section>`;
+        }).join("");
+        const n = (k) => data.items.filter((i) => i.col === k).length;
+        $("#stats").innerHTML =
+          `<span class="hot">待我 <b>${n("act")}</b></span><span>可合 <b>${n("merge")}</b></span><span>等别人 <b>${n("wait")}</b></span><span>会话 <b>${data.sessions.filter((s) => s.status === "running" || s.status === "waiting").length}</b></span>`;
+        $("#updated").textContent = data.refreshing
+          ? "刷新中…"
+          : data.updated
+            ? "更新于 " + new Date(data.updated).toLocaleTimeString()
+            : "首次加载中…";
+        $("#errors").innerHTML = data.errors?.length
+          ? `<div class="errors">部分数据没取到：\n${esc(data.errors.join("\n"))}</div>`
+          : "";
+        $("#filters").innerHTML = [
+          ["all", "全部"],
+          ["mr", "MR"],
+          ["issue", "Issue"],
+          ["feishu", "飞书"],
+        ]
+          .map(
+            ([k, t]) => `<button class="${filter === k ? "on" : ""}" data-f="${k}">${t}</button>`,
+          )
+          .join("");
+        document.title = (n("act") ? `(${n("act")}) ` : "") + "工作看板";
+      }
+
+      async function load() {
+        try {
+          data = await (await fetch("/api/state")).json();
+          render();
+        } catch (e) {
+          $("#updated").textContent = "连不上本地服务";
+        }
+      }
+
+      document.addEventListener("click", (e) => {
+        const f = e.target.closest("[data-f]");
+        if (f) {
+          filter = f.dataset.f;
+          try {
+            localStorage.setItem("board.filter", filter);
+          } catch {}
+          return render();
+        }
+        const b = e.target.closest("button[data-id]");
+        if (!b) return;
+        const it = data.items.find((x) => x.id === b.dataset.id);
+        if (!it) return;
+        const a =
+          b.dataset.a === "custom"
+            ? {
+                label: "自定义",
+                prompt: `关于 ${it.project} ${it.ref}「${it.title}」${it.url ? "（" + it.url + "）" : ""}：\n\n`,
+              }
+            : it.actions[+b.dataset.a];
+        pending = { it, a };
+        $("#dlgTitle").textContent = `${a.label} · ${it.project} ${it.ref} ${it.title}`;
+        $("#dlgPrompt").value = a.prompt;
+        $("#dlgDir").innerHTML = dirs
+          .map(
+            (d) =>
+              `<option ${d.dir === it.dir ? "selected" : ""} value="${esc(d.dir)}">${esc(d.short)} — ${esc(d.dir)}</option>`,
+          )
+          .join("");
+        $("#dlg").showModal();
+        const ta = $("#dlgPrompt");
+        ta.focus();
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+      });
+      $("#dlgCancel").onclick = () => $("#dlg").close();
+      $("#dlgGo").onclick = async () => {
+        const btn = $("#dlgGo");
+        btn.disabled = true;
+        try {
+          const prompt = $("#dlgPrompt").value.trim();
+          const { thread } = await post("/api/launch", {
+            dir: $("#dlgDir").value,
+            prompt,
+            title:
+              `${pending.a.label} ${pending.it.project} ${pending.it.ref} ${pending.it.title}`.slice(
+                0,
+                80,
+              ),
+            source: pending.it.id,
+          });
+          $("#dlg").close();
+          toast("已开会话 " + (thread || "") + "，在 T3 里能看到");
+          setTimeout(load, 1500);
+        } catch (e) {
+          toast("没开成：" + e.message, 6000);
+        } finally {
+          btn.disabled = false;
+        }
+      };
+      $("#dlgPrompt").addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) $("#dlgGo").click();
+      });
+      $("#refresh").onclick = async () => {
+        await post("/api/refresh");
+        data.refreshing = true;
+        render();
+        setTimeout(load, 4000);
+        setTimeout(load, 12000);
+      };
+      $("#openT3").onclick = () => post("/api/open-t3");
+
+      fetch("/api/dirs")
+        .then((r) => r.json())
+        .then((d) => {
+          dirs = d;
+        })
+        .catch(() => {});
+      load();
+      setInterval(load, 15000);
+    </script>
+  </body>
+</html>
