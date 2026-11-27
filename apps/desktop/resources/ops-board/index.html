@@ -351,6 +351,14 @@
         display: flex;
         gap: 6px;
       }
+      .sortbar {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        margin-left: 8px;
+        color: var(--sub);
+        font-size: 12px;
+      }
       .sevbar button {
         display: inline-flex;
         gap: 5px;
@@ -1215,11 +1223,13 @@
         query = "",
         view = "affairs",
         sevFilter = 0,
+        affairSort = "num",
         expanded = {};
       try {
         filter = localStorage.getItem("board.filter") || "all";
         issueTab = localStorage.getItem("board.issueTab") || "all";
         view = localStorage.getItem("board.view") || "affairs";
+        affairSort = localStorage.getItem("board.affairSort") === "sev" ? "sev" : "num";
       } catch {}
 
       const $ = (s) => document.querySelector(s);
@@ -1419,7 +1429,9 @@
           a.open = a.sessions.filter((s) => !s.outcome);
           a.closed = a.sessions.filter((s) => s.outcome);
           a.stage = stageOf(a);
-          a.num = Math.max(...a.items.map((i) => itemNumber(i) ?? -1), -1);
+          a.num =
+            (a.lead && itemNumber(a.lead)) ??
+            Math.max(...a.items.map((i) => itemNumber(i) ?? -1), -1);
         }
         return affairs;
       }
@@ -1462,7 +1474,7 @@
         return { col: "queue", who: "", t: a.lead.reason || "" };
       }
       const AFFAIR_COLS = [
-        { key: "me", name: "要我做的", hint: "按严重程度排", limit: 5 },
+        { key: "me", name: "要我做的", limit: 5 },
         { key: "close", name: "收尾", hint: "会话做完了，确认结果" },
         { key: "moving", name: "在推进", hint: "会话在跑 · 等别人 · 等 CI" },
         { key: "queue", name: "排队", hint: "还没开始 · 没请我 · 飞书 · 讨论", folded: true },
@@ -1549,7 +1561,11 @@
         const cols = AFFAIR_COLS.map((c) => {
           const list = shown
             .filter((a) => a.stage.col === c.key)
-            .sort((x, y) => x.sev - y.sev || y.num - x.num);
+            .sort((x, y) =>
+              affairSort === "sev"
+                ? x.sev - y.sev || y.num - x.num
+                : y.num - x.num || x.sev - y.sev,
+            );
           const folded = !q && c.folded && !expanded["col:" + c.key];
           const cap = !q && c.limit && !expanded["col:" + c.key] ? c.limit : Infinity;
           const body = folded
@@ -1572,7 +1588,7 @@
             c.key === "moving"
               ? `<span class="wip ${active > limit ? "over" : ""}" title="有会话在进行的事 / 上限（设置里改）">同时进行 ${active}/${limit}</span>`
               : "";
-          return `<section class="col"><h2>${esc(c.name)} <span class="n">${list.length}</span>${wip}<span class="hint">${esc(c.hint)}</span></h2>${sweep}${body}</section>`;
+          return `<section class="col"><h2>${esc(c.name)} <span class="n">${list.length}</span>${wip}<span class="hint">${esc(c.hint || (affairSort === "sev" ? "严重的在前" : "编号大的在前"))}</span></h2>${sweep}${body}</section>`;
         }).join("");
         sevCounts = counts;
         return cols;
@@ -1718,6 +1734,15 @@
                 (k) =>
                   `<button class="${sevFilter === k ? "on" : ""}" data-sev="${k}" title="只看「${SEV[k]}」：${esc(SEV_TIP[k])}"><span class="sw s${k}"></span>${SEV[k]} ${sevCounts[k]}</button>`,
               )
+              .join("")}</span>` +
+            `<span class="sortbar">排序 ${[
+              ["num", "编号"],
+              ["sev", "严重程度"],
+            ]
+              .map(
+                ([k, t]) =>
+                  `<button class="${affairSort === k ? "on" : ""}" data-asort="${k}">${t}</button>`,
+              )
               .join("")}</span>`;
         } else $("#filters").innerHTML = viewBtns + $("#filters").innerHTML;
         document.title = (n("act") ? `(${n("act")}) ` : "") + "工作看板";
@@ -1763,6 +1788,14 @@
           view = vb.dataset.view;
           try {
             localStorage.setItem("board.view", view);
+          } catch {}
+          return render();
+        }
+        const as = e.target.closest("[data-asort]");
+        if (as) {
+          affairSort = as.dataset.asort;
+          try {
+            localStorage.setItem("board.affairSort", affairSort);
           } catch {}
           return render();
         }
