@@ -1248,9 +1248,20 @@ def session_send(tid, message):
                 it["launch"].update(status="running", unread=False)
 
 
+def rename_rule(title):
+    """Asks the session to keep its T3 title saying which problem it works on and how far it got."""
+    m = re.match(r"\S+ (\S+) ([!#]\d+)\b", title)
+    head = f"{m.group(1)}{m.group(2)} " if m else ""
+    return (f"每轮回复结束前，用 t3_thread_update 工具（action: rename，不传 threadId）给这个会话改名，"
+            f"格式「{head}<要解决的问题，一句话> · <状态>」，比如「{head or 'cloud#72 '}Grok 添加 Cloud 时 OAuth 识别失败 · 已修待合并」。"
+            "问题写要解决的事，不以「处理」「梳理」这类动作开头，30 字以内；状态从 进行中、等我确认、等审查、已修待合并、已解决、卡住（原因）里选。"
+            "标题已经准确就不用改。")
+
+
 def launch(dir_, prompt, title, source, label=None, model=None):
     if not os.path.isdir(dir_):
         raise RuntimeError(f"no such folder: {dir_}")
+    prompt += "\n\n" + rename_rule(title)
     if any(p.get("release") and p["dir"] == dir_ for p in GITLAB_PROJECTS):
         prompt += "\n\n" + NO_RELEASE
     args = ["t3", "thread", "start", dir_, "-", "--title", title[:80], "--json"]
