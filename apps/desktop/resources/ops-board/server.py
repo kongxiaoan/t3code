@@ -1529,12 +1529,20 @@ def release_status(p, r):
     path = p["path"]
     base = f"projects/{quote(path, safe='')}"
     env = quote(r["environment"])
-    dep_f = io.submit(gl, f"{base}/deployments?environment={env}&status=success&order_by=updated_at&sort=desc&per_page=1")
+    dep_f = io.submit(gl, f"{base}/deployments?environment={env}&order_by=updated_at&sort=desc&per_page=20")
     main_f = io.submit(gl, f"{base}/repository/branches/main")
     tags_f = io.submit(gl, f"{base}/repository/tags?search=%5Ev&per_page=50")
     pipes_f = io.submit(gl, f"{base}/pipelines?scope=tags&per_page=10")
-    dep = (dep_f.result() or [None])[0]
+    deps = dep_f.result()
+    dep = next((d for d in deps if d["status"] == "success"), None)
     main = main_f.result()["commit"]["id"]
+    # Deployments newer than the live one: running is rolling out now, created is still building,
+    # blocked waits at the manual deploy (stale unless it is on main's current commit).
+    newer = deps[:deps.index(dep)] if dep else deps
+    act = next((d for d in newer if d["status"] == "running" or d["status"] == "created"
+                or (d["status"] == "blocked" and d["sha"] == main)), None)
+    activity = {"tag": act["ref"], "status": act["status"], "sha": act["sha"], "at": act["updated_at"],
+                "url": ((act.get("deployable") or {}).get("pipeline") or {}).get("web_url")} if act else None
     tags = tags_f.result()
     live = {"tag": dep["ref"], "sha": dep["sha"], "at": dep["updated_at"]} if dep else None
     pending, touched = [], []
@@ -1570,7 +1578,7 @@ def release_status(p, r):
     # A tag someone already put on main's commit can carry this release instead of a new one.
     reuse = next((t["name"] for t in tags if t["commit"]["id"] == main and version_key(t["name"])
                   and t["name"] not in deployed), None)
-    return {"short": p["short"], "path": path, "target": r["target"], "live": live, "main": main,
+    return {"short": p["short"], "path": path, "target": r["target"], "live": live, "main": main, "activity": activity,
             "pending": pending, "migration": sorted(set(touched)), "inflight": inflight,
             "reuse": reuse, "next": reuse or next_version([t["name"] for t in tags]),
             "ready_var": bool(r["ready_var"]), "migration_paths": r["migration_paths"]}

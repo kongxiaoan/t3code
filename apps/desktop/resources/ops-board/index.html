@@ -468,6 +468,33 @@
         color: var(--warn);
         font-size: 12px;
       }
+      .dupe {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+      .dupe button,
+      .launch .golink {
+        flex: none;
+        padding: 0 8px;
+        font-size: 12px;
+      }
+      .launch .golink {
+        align-self: center;
+      }
+      #relStatus {
+        font-size: 12px;
+        color: var(--faint);
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      #relStatus b {
+        font-weight: 500;
+        color: var(--sub);
+      }
+      #relStatus .busy {
+        color: var(--accent);
+      }
       .dupe:empty {
         display: none;
       }
@@ -894,6 +921,7 @@
       <button id="dismissed" hidden title="显示点过「知道了」的卡片"></button>
       <span id="updated" style="color: var(--faint); font-size: 12px"></span>
       <button id="refresh">刷新</button>
+      <span id="relStatus" title="点开看发布详情"></span>
       <button id="release" hidden title="把已合进 main、还没上线的改动一次发布"></button>
       <button id="settings">设置</button>
       <button id="openT3">打开 T3</button>
@@ -1016,7 +1044,7 @@
       function launchBadge(it) {
         const l = it.launch;
         if (!l) return "";
-        return `<div class="launch ${esc(l.status)}"><span class="dot ${esc(l.status)}"></span><span>已开「${esc(l.label)}」会话${l.model ? ` · ${esc(l.model)}` : ""} · ${esc(STATUS[l.status] || l.status)}</span><span class="when">${launchAge(l)}</span></div>`;
+        return `<div class="launch ${esc(l.status)}"><span class="dot ${esc(l.status)}"></span><span>已开「${esc(l.label)}」会话${l.model ? ` · ${esc(l.model)}` : ""} · ${esc(STATUS[l.status] || l.status)}</span><span class="when">${launchAge(l)}</span>${l.link ? `<button class="golink" data-openlaunch="${esc(it.id)}">去看看</button>` : ""}</div>`;
       }
 
       const ISTATE = { doing: "进行中", blocked: "阻塞", todo: "待处理" };
@@ -1227,6 +1255,10 @@
           } catch {}
           return render();
         }
+        const ol = e.target.closest("[data-openlaunch]");
+        if (ol)
+          return openThread(data.items.find((x) => x.id === ol.dataset.openlaunch)?.launch?.link);
+        if (e.target.closest("#relStatus")) return openRelease();
         const itab = e.target.closest("[data-itab]");
         if (itab) {
           issueTab = itab.dataset.itab;
@@ -1316,11 +1348,14 @@
         pending = { it, a };
         $("#dlgTitle").textContent = `${a.label} · ${it.project} ${it.ref} ${it.title}`;
         const l = it.launch;
-        $("#dlgDupe").textContent = !l
+        const dupeText = !l
           ? ""
           : launchActive(l)
-            ? `这一项已经有一个「${l.label}」会话${STATUS[l.status]}（${launchAge(l)}开的）。再开一个可能会重复操作，先去 T3 里看看它。`
+            ? `这一项已经有一个「${l.label}」会话${STATUS[l.status]}（${launchAge(l)}开的）。再开一个可能会重复操作，先看看它。`
             : `上次的「${l.label}」会话${STATUS[l.status] || l.status}（${launchAge(l)}开的）。确认上次的结果后再开。`;
+        $("#dlgDupe").innerHTML = dupeText
+          ? `<span>${esc(dupeText)}</span>${l.link ? `<button data-dupeopen>去看看</button>` : ""}`
+          : "";
         $("#dlgGo").textContent = launchActive(l) ? "仍然再开一个" : "允许，开会话";
         const want = models.find((m) => m.tier === (a.tier || "simple")) || models[0];
         $("#dlgModel").innerHTML = models
@@ -1541,6 +1576,12 @@
           sendToSession();
       });
       $("#dlgCancel").onclick = () => $("#dlg").close();
+      $("#dlgDupe").onclick = (e) => {
+        if (!e.target.closest("[data-dupeopen]")) return;
+        const link = pending?.it?.launch?.link;
+        $("#dlg").close();
+        openThread(link);
+      };
       $("#dlgGo").onclick = async () => {
         const btn = $("#dlgGo");
         btn.disabled = true;
@@ -1713,7 +1754,24 @@
         const n = projects.reduce((a, p) => a + relPending(p), 0);
         btn.textContent = run.status === "running" ? "发布中…" : n ? `发布 ${n}` : "发布";
         btn.classList.toggle("pending", n > 0 || run.status === "running");
+        $("#relStatus").innerHTML = projects
+          .map((p) => {
+            const mine = run.status === "running" && run.project === p.short;
+            const act = p.activity;
+            const now = mine
+              ? `看板在发 ${shortTag(run.tag)}·${(run.steps || []).at(-1)?.name || "开始"}`
+              : act
+                ? `${shortTag(act.tag)} ${ACT[act.status] || act.status}`
+                : "";
+            const tip = `线上 ${p.live?.tag || "未知"}${mine ? `，看板正在发 ${run.tag}` : act ? `，${act.tag} ${ACT[act.status] || act.status}` : "，没有正在部署的版本"}`;
+            return `<span title="${esc(tip)}">${projects.length > 1 ? esc(p.short) + " " : ""}线上 <b>${esc(shortTag(p.live?.tag) || "未知")}</b>${now ? ` · <span class="busy">${esc(now)}</span>` : ""}</span>`;
+          })
+          .join("　");
       }
+      const ACT = { running: "部署中", created: "构建中", blocked: "待点部署" };
+      const shortTag = (t) => String(t || "").replace(/^v\d+\.\d+\.\d+-/, "");
+      const relActivity = (p) =>
+        p.activity ? `${p.activity.tag} ${ACT[p.activity.status] || p.activity.status}` : "";
       async function openRelease() {
         $("#relBody").innerHTML = `<p class="help">正在取线上版本和 main…</p>`;
         if (!$("#rel").open) $("#rel").showModal();
@@ -1781,7 +1839,11 @@
             }确认后看板会把 main 这次的提交登记为可部署。</span></label>`
           : "";
         return `<h4>${esc(p.short)} → ${esc(p.target)}</h4>
-          <div class="facts"><span>线上</span><span>${live}</span><span>main</span><span><code>${esc(p.main.slice(0, 10))}</code></span></div>
+          <div class="facts"><span>线上</span><span>${live}</span>${
+            p.activity
+              ? `<span>进行中</span><span><b>${esc(relActivity(p))}</b>${p.activity.url ? ` · <a href="${esc(p.activity.url)}" target="_blank" rel="noopener">流水线</a>` : ""} · ${age(p.activity.at)}更新</span>`
+              : `<span>进行中</span><span>没有正在部署的版本</span>`
+          }<span>main</span><span><code>${esc(p.main.slice(0, 10))}</code></span></div>
           <h4>这次会发布 ${relPending(p)} 个改动</h4>
           ${list}${warn}
           ${
