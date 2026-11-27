@@ -757,6 +757,132 @@
       .setup button {
         margin-left: auto;
       }
+      #release.pending:not(.on) {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+      #rel {
+        width: min(860px, calc(100vw - 32px));
+        max-height: calc(100vh - 48px);
+        padding: 0;
+        font-size: 12px;
+      }
+      #rel .dhead,
+      #rel .dfoot {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        padding: 12px 16px;
+      }
+      #rel .dhead {
+        border-bottom: 1px solid var(--line);
+      }
+      #rel .dhead button {
+        margin-left: auto;
+      }
+      #rel .dbody {
+        padding: 4px 16px 14px;
+        overflow: auto;
+        max-height: calc(100vh - 120px);
+      }
+      #rel h4 {
+        margin: 14px 0 6px;
+        font-size: 13px;
+      }
+      #rel .help {
+        color: var(--faint);
+        margin: 0 0 6px;
+      }
+      #rel .facts {
+        display: grid;
+        grid-template-columns: 70px 1fr;
+        gap: 2px 10px;
+        color: var(--sub);
+      }
+      #rel code {
+        font:
+          11px ui-monospace,
+          Menlo,
+          monospace;
+      }
+      #rel table {
+        width: 100%;
+        border-collapse: collapse;
+      }
+      #rel td {
+        padding: 4px;
+        border-bottom: 1px solid var(--line);
+        vertical-align: top;
+      }
+      #rel td.t {
+        width: 100%;
+      }
+      #rel td.n {
+        white-space: nowrap;
+        color: var(--faint);
+      }
+      #rel a {
+        color: var(--accent);
+      }
+      #rel .warnbox {
+        margin: 8px 0;
+        padding: 6px 8px;
+        border-radius: 6px;
+        background: var(--warn-bg);
+        color: var(--warn);
+      }
+      #rel .errbox {
+        margin: 8px 0;
+        padding: 6px 8px;
+        border-radius: 6px;
+        background: var(--bad-bg);
+        color: var(--bad);
+        white-space: pre-wrap;
+      }
+      #rel .go {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+        margin-top: 10px;
+      }
+      #rel .go input[type="text"] {
+        font: inherit;
+        width: 150px;
+        color: var(--text);
+        background: var(--bg);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 3px 6px;
+      }
+      #rel .go label.ck {
+        flex-basis: 100%;
+        display: flex;
+        gap: 6px;
+        align-items: flex-start;
+      }
+      #rel .go label.ck.mig {
+        color: var(--warn);
+      }
+      #rel .steps div {
+        display: grid;
+        grid-template-columns: 18px 110px 1fr;
+        gap: 6px;
+        padding: 2px 0;
+      }
+      #rel .steps .done {
+        color: var(--ok);
+      }
+      #rel .steps .failed {
+        color: var(--bad);
+      }
+      #rel .steps .running {
+        color: var(--accent);
+      }
+      #rel .steps .d {
+        color: var(--sub);
+        overflow-wrap: anywhere;
+      }
     </style>
   </head>
   <body>
@@ -768,6 +894,7 @@
       <button id="dismissed" hidden title="显示点过「知道了」的卡片"></button>
       <span id="updated" style="color: var(--faint); font-size: 12px"></span>
       <button id="refresh">刷新</button>
+      <button id="release" hidden title="把已合进 main、还没上线的改动一次发布"></button>
       <button id="settings">设置</button>
       <button id="openT3">打开 T3</button>
     </header>
@@ -811,6 +938,10 @@
         <button data-cfgclose>取消</button>
         <button class="primary" id="cfgSave">保存</button>
       </div>
+    </dialog>
+    <dialog id="rel">
+      <div class="dhead"><b>统一发布</b><button data-relclose>关闭</button></div>
+      <div class="dbody" id="relBody"></div>
     </dialog>
     <div id="toast"></div>
 
@@ -1059,6 +1190,13 @@
           )
           .join("");
         document.title = (n("act") ? `(${n("act")}) ` : "") + "工作看板";
+        renderReleaseButton();
+        if ($("#rel").open && relData) {
+          relData.run = data.release_run || {};
+          if (data.release?.length && relData.run.status !== "running")
+            relData.projects = data.release;
+          renderRelease();
+        }
       }
 
       async function load() {
@@ -1563,6 +1701,134 @@
         checkEnv();
       }
       $("#settings").onclick = openSettings;
+
+      // ── Release train ──
+      let relData = null;
+      const relPending = (p) => (p.pending || []).length;
+      function renderReleaseButton() {
+        const btn = $("#release");
+        const projects = data.release || [];
+        const run = data.release_run || {};
+        btn.hidden = !projects.length && run.status !== "running";
+        const n = projects.reduce((a, p) => a + relPending(p), 0);
+        btn.textContent = run.status === "running" ? "发布中…" : n ? `发布 ${n}` : "发布";
+        btn.classList.toggle("pending", n > 0 || run.status === "running");
+      }
+      async function openRelease() {
+        $("#relBody").innerHTML = `<p class="help">正在取线上版本和 main…</p>`;
+        if (!$("#rel").open) $("#rel").showModal();
+        try {
+          relData = await (await fetch("/api/release")).json();
+        } catch (e) {
+          $("#relBody").innerHTML = `<div class="errbox">取不到发布状态：${esc(e.message)}</div>`;
+          return;
+        }
+        renderRelease();
+      }
+      $("#release").onclick = openRelease;
+      const STEP_ICON = { done: "✓", failed: "✗", running: "…" };
+      function relRunHtml(run) {
+        if (!run?.project) return "";
+        const head =
+          run.status === "running"
+            ? "正在发布"
+            : run.status === "success"
+              ? "上一次发布：成功"
+              : "上一次发布：没发出去";
+        const when = run.finished || run.started;
+        const steps = (run.steps || [])
+          .map(
+            (s) =>
+              `<div class="${esc(s.status)}"><span>${STEP_ICON[s.status] || ""}</span><span>${esc(s.name)}</span><span class="d">${esc(s.detail)}</span></div>`,
+          )
+          .join("");
+        const rc = run.receipts || [];
+        const failedRc = rc.filter((x) => !x.ok);
+        return `<h4>${head} · ${esc(run.project)} ${esc(run.tag)}${when ? ` · ${age(new Date(when * 1000).toISOString())}` : ""}</h4>
+          <div class="steps">${steps}</div>
+          ${run.pipeline_url ? `<p class="help"><a href="${esc(run.pipeline_url)}" target="_blank" rel="noopener">打开流水线</a> · 包含 ${run.mrs?.length || 0} 个改动</p>` : ""}
+          ${run.error ? `<div class="errbox">${esc(run.error)}</div>` : ""}
+          ${failedRc.length ? `<div class="warnbox">${failedRc.length} 条回执没发出去：${esc(failedRc.map((x) => x.mr + " " + x.error).join("；"))}</div>` : ""}`;
+      }
+      function relProjectHtml(p, run) {
+        const busy = run?.status === "running";
+        const live = p.live
+          ? `<code>${esc(p.live.tag)}</code> · <code>${esc(p.live.sha.slice(0, 10))}</code> · ${age(p.live.at)}部署`
+          : "还没有成功部署的记录";
+        let list;
+        if (p.pending === null)
+          list = `<p class="help">这个环境还没有成功部署过，算不出要发布哪些改动。</p>`;
+        else if (!p.pending.length)
+          list = `<p class="help">线上已经是 main 的最新提交${p.reuse ? `，但 main 上的 ${esc(p.reuse)} 还没部署` : "，没有要发布的"}。</p>`;
+        else
+          list = `<table>${p.pending
+            .map(
+              (m) =>
+                `<tr><td class="n">${m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.ref)}</a>` : esc(m.ref)}</td><td class="t">${esc(m.title)}${m.migration.length ? ` <span class="chip warn" title="${esc(m.migration.join("\n"))}">改了迁移</span>` : ""}</td><td class="n">${esc(m.author)}</td><td class="n">${age(m.merged)}合入</td><td class="n">${m.threads.length ? `${m.threads.length} 个会话` : "无会话"}</td></tr>`,
+            )
+            .join("")}</table>`;
+        const inflight = (p.inflight || []).filter((x) => x.tag !== run?.tag || !busy);
+        const warn = inflight.length
+          ? `<div class="warnbox">已经有版本流水线没跑完：${inflight.map((x) => `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.tag)}</a>（${esc(x.status)}）`).join("、")}。${p.reuse ? `${esc(p.reuse)} 就在 main 最新提交上，这次会沿用它，不再打新 tag。` : "它们不在 main 最新提交上，部署会被脚本拒掉，可以不管。"}</div>`
+          : "";
+        const can = !busy && (relPending(p) || p.reuse);
+        const mig = p.migration?.length;
+        const ck = p.ready_var
+          ? `<label class="ck ${mig ? "mig" : ""}"><input type="checkbox" data-relck="${esc(p.short)}"><span>${
+              mig
+                ? `这批改了数据库迁移（${esc(p.migration.join("、"))}）。我确认迁移已经完成或不需要，旧版本和现在的 schema 兼容。`
+                : `这批没有改迁移文件${p.migration_paths?.length ? "" : "（没配置迁移路径，没检查）"}。我确认数据库和旧版本兼容。`
+            }确认后看板会把 main 这次的提交登记为可部署。</span></label>`
+          : "";
+        return `<h4>${esc(p.short)} → ${esc(p.target)}</h4>
+          <div class="facts"><span>线上</span><span>${live}</span><span>main</span><span><code>${esc(p.main.slice(0, 10))}</code></span></div>
+          <h4>这次会发布 ${relPending(p)} 个改动</h4>
+          ${list}${warn}
+          ${
+            can
+              ? `<div class="go">${ck}<span>版本号</span><input type="text" id="relTag-${esc(p.short)}" value="${esc(p.next)}" ${p.reuse ? "readonly" : ""}><button class="primary" data-relgo="${esc(p.short)}">发布到${esc(p.target)}</button><span class="help" style="margin:0">打 tag → 检查和构建镜像 → 部署 → 给每个改动的会话发回执</span></div>`
+              : ""
+          }`;
+      }
+      function renderRelease() {
+        const run = relData.run || {};
+        const errs = relData.errors?.length
+          ? `<div class="errbox">${esc(relData.errors.join("\n"))}</div>`
+          : "";
+        const projects = relData.projects || [];
+        $("#relBody").innerHTML =
+          errs +
+          (projects.length
+            ? projects.map((p) => relProjectHtml(p, run)).join("")
+            : `<p class="help">还没有项目配置发布。在 config.json 的项目里加 "release" 才会出现在这里。</p>`) +
+          relRunHtml(run);
+      }
+      $("#rel").addEventListener("click", async (e) => {
+        if (e.target.closest("[data-relclose]")) return $("#rel").close();
+        const go = e.target.closest("[data-relgo]");
+        if (!go) return;
+        const short = go.dataset.relgo;
+        const p = relData.projects.find((x) => x.short === short);
+        const ck = $(`[data-relck="${CSS.escape(short)}"]`);
+        if (ck && !ck.checked) return toast("先确认数据库迁移兼容");
+        const tag = $(`#relTag-${CSS.escape(short)}`).value.trim();
+        if (!confirm(`把 ${relPending(p)} 个改动以 ${tag} 发布到${p.target}？`)) return;
+        go.disabled = true;
+        try {
+          await post("/api/release", {
+            project: short,
+            tag,
+            sha: p.main,
+            confirmed: !!ck?.checked,
+          });
+          toast("开始发布");
+          await load();
+        } catch (err) {
+          go.disabled = false;
+          toast("没发出去：" + err.message, 6000);
+          if (/main 刚又合进/.test(err.message)) openRelease();
+        }
+      });
       $("#cfg").addEventListener("click", async (e) => {
         if (e.target.closest("[data-cfgclose]")) return $("#cfg").close();
         if (e.target.closest("[data-addproj]")) {

@@ -62,7 +62,7 @@ def apply_config(cfg):
 def default_dir():
     return CFG.get("default_dir") or next((p["dir"] for p in CFG["projects"]), os.path.expanduser("~"))
 
-state = {"items": [], "sessions": [], "errors": [], "notices": [], "updated": None, "refreshing": False}
+state = {"items": [], "sessions": [], "errors": [], "notices": [], "release": [], "updated": None, "refreshing": False}
 lock = threading.Lock()
 pool = ThreadPoolExecutor(8)      # outer tasks
 io = ThreadPoolExecutor(12)       # leaf API calls; never submits further work
@@ -972,7 +972,7 @@ def feishu_items(errors):
 # ---------------------------------------------------------------- T3 sessions
 
 
-def sessions(errors, threads_by_id):
+def sessions(errors, threads_by_id, mr_threads):
     out = []
     launched = load_launches()
     seen = set()
@@ -994,6 +994,9 @@ def sessions(errors, threads_by_id):
             if tid in seen:
                 continue
             seen.add(tid)
+            for pr in t.get("pullRequests") or []:
+                if pr.get("repository") and pr.get("number"):
+                    mr_threads.setdefault(f"{pr['repository']}!{pr['number']}", []).append(tid)
             st = t.get("status") or t.get("state")
             if str(t.get("model") or "").startswith("claude") and t.get("providerInstanceId"):
                 detected_provider["claude"] = t["providerInstanceId"]
@@ -1190,6 +1193,8 @@ def session_send(tid, message):
 def launch(dir_, prompt, title, source, label=None, model=None):
     if not os.path.isdir(dir_):
         raise RuntimeError(f"no such folder: {dir_}")
+    if any(p.get("release") and p["dir"] == dir_ for p in GITLAB_PROJECTS):
+        prompt += "\n\n" + NO_RELEASE
     args = ["t3", "thread", "start", dir_, "-", "--title", title[:80], "--json"]
     if model:
         provider = CFG.get("t3_provider") or detected_provider.get("claude")
@@ -1257,6 +1262,9 @@ def clean_config(body):
         out.update(dir=dir_.rstrip("/"), short=short)
         if p.get("review_all"):
             out["review_all"] = True
+        old = next((q for q in CFG["projects"] if (q.get("github") or q.get("path")) == repo), None)
+        if old and old.get("release") and forge != "github":
+            out["release"] = old["release"]
         projects.append(out)
     cfg = {
         "port": CFG.get("port", 7788),
@@ -1462,6 +1470,289 @@ def config_form():
 # ---------------------------------------------------------------- refresh loop
 
 
+
+# ── Release train ─────────────────────────────────────────────────────────────────────────────────
+# A project with "release" in its config ships through one protected version tag on main: the tag
+# pipeline builds images, then a manual deploy job rolls them out. The release scripts require main
+# to still be on the tagged commit, so sessions that each merged, tagged and deployed kept breaking
+# one another. Now sessions only merge; everything merged since the last successful production
+# deployment is the next release, and one click tags, deploys and tells each MR's sessions.
+NO_RELEASE = "这个项目由看板统一发布：MR 合进 main 就算进了下一次发布，不要自己打版本 tag、不要跑或点部署、不要改发布用的 CI 变量。"
+RELEASE_DEFAULTS = {"environment": "production", "images_job": "images:release", "deploy_job": "deploy:prod",
+                    "ready_var": "", "migration_paths": [], "target": "生产"}
+VERSION = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.(0|[1-9]\d*))?$")
+RELEASE_FILE = os.path.join(DATA_DIR, "release.json")
+release_threads = {}          # "group/project!iid" -> thread ids that worked on that MR
+release_lock = threading.Lock()
+release_run = {}              # the run in progress, or the last one
+commit_mr_cache = {}          # sha -> (mrs, touched paths); merged commits never change
+
+
+def release_projects():
+    return [(p, {**RELEASE_DEFAULTS, **p["release"]}) for p in GITLAB_PROJECTS if p.get("release")]
+
+
+def gl_send(method, path, body=None):
+    code, out, err = sh(["glab", "api", "--hostname", HOST, "-X", method, "-H", "Content-Type: application/json",
+                         "--input", "-", path], stdin=json.dumps(body or {}))
+    if code != 0:
+        raise RuntimeError(f"glab {method} {path}: {(err or out).strip()[:300]}")
+    return json.loads(out) if out.strip() else {}
+
+
+def version_key(tag):
+    m = VERSION.match(tag)
+    if not m:
+        return None
+    rc = m.group(4)
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), int(rc) if rc is not None else 1 << 30)
+
+
+def next_version(tags):
+    keyed = sorted((k, t) for t in tags if (k := version_key(t)))
+    if not keyed:
+        return "v0.1.0-rc.1"
+    (a, b, c, rc), _ = keyed[-1]
+    return f"v{a}.{b}.{c}-rc.{rc + 1}" if rc != 1 << 30 else f"v{a}.{b}.{c + 1}-rc.1"
+
+
+def commit_mrs(base, sha, migration_paths):
+    if sha not in commit_mr_cache:
+        mrs = gl(f"{base}/repository/commits/{sha}/merge_requests")
+        paths = [d["new_path"] for d in gl(f"{base}/repository/commits/{sha}/diff?per_page=100")] if migration_paths else []
+        commit_mr_cache[sha] = (mrs, paths)
+    return commit_mr_cache[sha]
+
+
+def release_status(p, r):
+    """What production runs, what main has on top of it, and any tag pipeline already in flight."""
+    path = p["path"]
+    base = f"projects/{quote(path, safe='')}"
+    env = quote(r["environment"])
+    dep_f = io.submit(gl, f"{base}/deployments?environment={env}&status=success&order_by=updated_at&sort=desc&per_page=1")
+    main_f = io.submit(gl, f"{base}/repository/branches/main")
+    tags_f = io.submit(gl, f"{base}/repository/tags?search=%5Ev&per_page=50")
+    pipes_f = io.submit(gl, f"{base}/pipelines?scope=tags&per_page=10")
+    dep = (dep_f.result() or [None])[0]
+    main = main_f.result()["commit"]["id"]
+    tags = tags_f.result()
+    live = {"tag": dep["ref"], "sha": dep["sha"], "at": dep["updated_at"]} if dep else None
+    pending, touched = [], []
+    if live and live["sha"] != main:
+        cmp = gl(f"{base}/repository/compare?from={live['sha']}&to={main}")
+        futs = [(c, io.submit(commit_mrs, base, c["id"], r["migration_paths"])) for c in cmp["commits"]]
+        seen = set()
+        for c, f in futs:
+            mrs, paths = f.result()
+            mig = [x for x in paths if any(x == m or x.startswith(m.rstrip("/") + "/") for m in r["migration_paths"])]
+            touched += mig
+            for mr in mrs or [None]:
+                key = f"{path}!{mr['iid']}" if mr else c["id"]
+                if key in seen:
+                    continue
+                seen.add(key)
+                pending.append({
+                    "key": key, "ref": f"!{mr['iid']}" if mr else c["short_id"],
+                    "title": (mr or c)["title"], "url": mr["web_url"] if mr else c.get("web_url"),
+                    "author": mr["author"]["username"] if mr else c["author_name"],
+                    "merged": (mr or {}).get("merged_at") or c["committed_date"], "migration": mig,
+                    "threads": list(dict.fromkeys(release_threads.get(key, []))) if mr else [],
+                })
+    elif not live:
+        pending = None   # never deployed through this environment: nothing to diff against
+    deployed = {live["tag"]} if live else set()
+    inflight = [{"tag": x["ref"], "status": x["status"], "url": x["web_url"], "sha": x["sha"]}
+                for x in pipes_f.result()
+                # A pipeline left at its manual deploy on an older commit is abandoned, not in flight.
+                if (x["status"] in ("created", "pending", "running", "waiting_for_resource", "preparing")
+                    or (x["status"] == "manual" and x["sha"] == main))
+                and x["ref"] not in deployed and version_key(x["ref"])]
+    # A tag someone already put on main's commit can carry this release instead of a new one.
+    reuse = next((t["name"] for t in tags if t["commit"]["id"] == main and version_key(t["name"])
+                  and t["name"] not in deployed), None)
+    return {"short": p["short"], "path": path, "target": r["target"], "live": live, "main": main,
+            "pending": pending, "migration": sorted(set(touched)), "inflight": inflight,
+            "reuse": reuse, "next": reuse or next_version([t["name"] for t in tags]),
+            "ready_var": bool(r["ready_var"]), "migration_paths": r["migration_paths"]}
+
+
+def release_overview(errors):
+    out = []
+    for p, r in release_projects():
+        try:
+            out.append(release_status(p, r))
+        except Exception as e:
+            errors.append(f"发布状态 {p['short']}: {str(e)[:200]}")
+    return out
+
+
+def load_release_run():
+    try:
+        return json.load(open(RELEASE_FILE))
+    except Exception:
+        return {}
+
+
+def save_release_run():
+    with open(RELEASE_FILE + ".tmp", "w") as f:
+        json.dump(release_run, f, ensure_ascii=False, indent=1)
+    os.replace(RELEASE_FILE + ".tmp", RELEASE_FILE)
+
+
+def release_step(name, status, detail=""):
+    with release_lock:
+        steps = release_run["steps"]
+        if steps and steps[-1]["name"] == name:
+            steps[-1].update(status=status, detail=detail)
+        else:
+            steps.append({"name": name, "status": status, "detail": detail})
+        save_release_run()
+
+
+class MainMoved(Exception):
+    pass
+
+
+def wait_job(base, pipeline_id, job_name, step, main_sha, timeout):
+    """Poll one job of the tag pipeline; give up early when main moves, since the release scripts would refuse."""
+    end = time.time() + timeout
+    while time.time() < end:
+        jobs = gl(f"{base}/pipelines/{pipeline_id}/jobs?per_page=100&include_retried=false")
+        job = next((j for j in jobs if j["name"] == job_name), None)
+        bad = [j for j in jobs if j["status"] == "failed" and not j.get("allow_failure")]
+        if job and job["status"] == "success":
+            return job
+        if bad or (job and job["status"] in ("failed", "canceled", "skipped")):
+            if gl(f"{base}/repository/branches/main")["commit"]["id"] != main_sha:
+                raise MainMoved()
+            j = bad[0] if bad else job
+            raise RuntimeError(f"{j['name']} {j['status']}：{j['web_url']}")
+        release_step(step["name"], "running", f"{job_name}：{job['status'] if job else '等流水线建好'}")
+        time.sleep(15)
+    raise RuntimeError(f"{job_name} 超时没跑完")
+
+
+def send_receipts(run):
+    out = []
+    for mr in run["mrs"]:
+        for tid in mr.get("threads") or []:
+            msg = (f"【发布回执】{mr['ref']}「{mr['title']}」已随 {run['tag']} 部署到{run['target']}"
+                   f"（流水线 {run.get('pipeline_url') or ''}）。这条只是通知：不用再打 tag 或部署，回一句收到即可。"
+                   f"之后再有改动，合进 main 后等看板下一次统一发布。")
+            code, o, err = sh(["t3", "thread", "send", tid, "-"], stdin=msg, timeout=60)
+            out.append({"mr": mr["ref"], "thread": tid, "ok": code == 0, "error": (err or o).strip()[:200] if code else ""})
+    return out
+
+
+def do_release(p, r, tag, sha, mrs):
+    base = f"projects/{quote(p['path'], safe='')}"
+    try:
+        for attempt in range(3):
+            try:
+                release_step("核对 main", "running")
+                main = gl(f"{base}/repository/branches/main")["commit"]["id"]
+                if main != sha:
+                    raise MainMoved()
+                release_step("核对 main", "done", sha[:10])
+                existing = next((t for t in gl(f"{base}/repository/tags?search=%5E{quote(tag)}%24")), None)
+                if existing and existing["commit"]["id"] != sha:
+                    raise RuntimeError(f"{tag} 已经存在，指向别的提交")
+                if not existing:
+                    release_step("打 tag", "running", tag)
+                    gl_send("POST", f"{base}/repository/tags", {"tag_name": tag, "ref": sha})
+                release_step("打 tag", "done", tag + ("（沿用已有的）" if existing else ""))
+                release_step("等流水线", "running")
+                pipe, end = None, time.time() + 180
+                while not pipe and time.time() < end:
+                    pipe = next(iter(gl(f"{base}/pipelines?ref={quote(tag)}&per_page=1")), None)
+                    if not pipe:
+                        time.sleep(5)
+                if not pipe:
+                    raise RuntimeError("打了 tag 但三分钟内没有流水线")
+                with release_lock:
+                    release_run["pipeline_url"] = pipe["web_url"]
+                release_step("等流水线", "done", f"#{pipe['id']}")
+                release_step("检查和构建镜像", "running")
+                wait_job(base, pipe["id"], r["images_job"], {"name": "检查和构建镜像"}, sha, 75 * 60)
+                release_step("检查和构建镜像", "done")
+                if r["ready_var"]:
+                    release_step("登记迁移确认", "running")
+                    gl_send("PUT", f"{base}/variables/{quote(r['ready_var'])}?filter%5Benvironment_scope%5D={quote(r['environment'])}",
+                            {"value": sha})
+                    release_step("登记迁移确认", "done", f"{r['ready_var']}={sha[:10]}")
+                if gl(f"{base}/repository/branches/main")["commit"]["id"] != sha:
+                    raise MainMoved()
+                release_step("部署", "running")
+                jobs = gl(f"{base}/pipelines/{pipe['id']}/jobs?per_page=100")
+                dj = next((j for j in jobs if j["name"] == r["deploy_job"]), None)
+                if not dj:
+                    raise RuntimeError(f"流水线里没有 {r['deploy_job']}")
+                if dj["status"] == "manual":
+                    gl_send("POST", f"{base}/jobs/{dj['id']}/play")
+                wait_job(base, pipe["id"], r["deploy_job"], {"name": "部署"}, sha, 30 * 60)
+                release_step("部署", "done", f"{r['target']} 已是 {tag}")
+                break
+            except MainMoved:
+                if attempt == 2:
+                    raise RuntimeError("main 一直在变，连续三次没发出去；等合并停一停再发")
+                # Something merged mid-release: roll it into this release on a fresh tag.
+                st = release_status(p, r)
+                sha, tag = st["main"], st["reuse"] or st["next"]
+                known = {m["key"] for m in mrs}
+                new = [m for m in st["pending"] or [] if m["key"] not in known]
+                # The confirmation covered the batch the user saw; a new migration needs a fresh look.
+                mig = [m["ref"] for m in new if m["migration"]]
+                if mig and r["ready_var"]:
+                    raise RuntimeError(f"发布途中新合进来的 {'、'.join(mig)} 改了数据库迁移，没自动带上；重新打开发布窗口确认后再发")
+                mrs = mrs + new
+                with release_lock:
+                    release_run.update(sha=sha, tag=tag, mrs=mrs)
+                release_step("main 有新合并", "done", f"改发 {tag}，带上新合进来的改动")
+        release_step("发回执", "running")
+        receipts = send_receipts(release_run)
+        with release_lock:
+            release_run["receipts"] = receipts
+        n_ok = sum(1 for x in receipts if x["ok"])
+        release_step("发回执", "done", f"{n_ok}/{len(receipts)} 个会话" if receipts else "这批 MR 没有对应的会话")
+        with release_lock:
+            release_run.update(status="success", finished=time.time())
+            save_release_run()
+    except Exception as e:
+        with release_lock:
+            if release_run["steps"] and release_run["steps"][-1]["status"] == "running":
+                release_run["steps"][-1]["status"] = "failed"
+            release_run.update(status="failed", error=str(e)[:400], finished=time.time())
+            save_release_run()
+    finally:
+        wake.set()
+
+
+def start_release(short, tag, sha, confirmed):
+    pr = next(((p, r) for p, r in release_projects() if p["short"] == short), None)
+    if not pr:
+        raise ValueError("这个项目没有配置发布")
+    p, r = pr
+    with release_lock:
+        if release_run.get("status") == "running":
+            raise ValueError("已经有一次发布在跑")
+    if not version_key(tag or ""):
+        raise ValueError("版本号要写成 vX.Y.Z 或 vX.Y.Z-rc.N")
+    st = release_status(p, r)
+    if st["main"] != sha:
+        raise ValueError("main 刚又合进了东西，重新打开发布窗口确认这一批")
+    if not st["pending"] and not st["reuse"]:
+        raise ValueError("线上已经是 main 的最新提交，没有要发布的")
+    if r["ready_var"] and not confirmed:
+        raise ValueError("要先确认数据库迁移兼容")
+    with release_lock:
+        release_run.clear()
+        release_run.update(project=short, path=p["path"], target=r["target"], tag=tag, sha=sha,
+                           mrs=st["pending"] or [], steps=[], status="running", started=time.time(),
+                           pipeline_url=None, receipts=[], error=None)
+        save_release_run()
+    threading.Thread(target=do_release, args=(p, r, tag, sha, st["pending"] or []), daemon=True).start()
+
+
 def refresh():
     with lock:
         if state["refreshing"]:
@@ -1474,7 +1765,8 @@ def refresh():
         g = pool.submit(gitlab_items, errors, notices)
         h = pool.submit(github_items, errors)
         f = pool.submit(feishu_items, errors)
-        s = pool.submit(sessions, errors, threads_by_id)
+        mr_threads = {}
+        s = pool.submit(sessions, errors, threads_by_id, mr_threads)
         items = []
         for fut in (g, h, f):
             try:
@@ -1487,6 +1779,12 @@ def refresh():
             sess = []
             errors.append(str(e))
         attach_launches(items, threads_by_id)
+        for tid, l in load_launches().items():
+            if str(l.get("source") or "").startswith("mr:"):
+                mr_threads.setdefault(l["source"][3:], []).append(tid)
+        release_threads.clear()
+        release_threads.update(mr_threads)
+        rel = release_overview(errors)
         mark_dismissed(items)
         mark_issue_states(items)
         with lock:
@@ -1494,7 +1792,7 @@ def refresh():
             for n in notices:
                 print(f"[migrate] {n}", flush=True)
             state["notices"] = ([{"at": stamp, "t": n} for n in notices] + state["notices"])[:20]
-            state.update(items=items, sessions=sess, errors=errors,
+            state.update(items=items, sessions=sess, errors=errors, release=rel,
                          updated=datetime.now().astimezone().isoformat(timespec="seconds"))
     finally:
         state["refreshing"] = False
@@ -1511,6 +1809,10 @@ def loop():
 
 
 apply_config(CFG)
+release_run.update(load_release_run())
+if release_run.get("status") == "running":
+    # The board restarted mid-release; the pipeline may still finish, but this process lost track.
+    release_run.update(status="failed", error="看板中途重启，发布过程没跟到底；去流水线页面看实际结果")
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -1548,7 +1850,17 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/state":
             with lock:
                 live = {**state, "setup": setup_needed(), "refresh_seconds": CFG["refresh_seconds"]}
+            with release_lock:
+                live["release_run"] = dict(release_run)
                 return self.send(200, json.dumps(live, ensure_ascii=False))
+        if self.path == "/api/release":
+            errors = []
+            rel = release_overview(errors)
+            with lock:
+                state["release"] = rel
+            with release_lock:
+                run = dict(release_run)
+            return self.send(200, json.dumps({"projects": rel, "errors": errors, "run": run}, ensure_ascii=False))
         if self.path.startswith("/api/session?"):
             tid = (parse_qs(urlparse(self.path).query).get("thread") or [""])[0]
             if tid not in load_launches():
@@ -1582,6 +1894,15 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400, json.dumps({"error": str(e)}, ensure_ascii=False))
             save_config(cfg)
             return self.send(200, json.dumps({"setup": setup_needed()}, ensure_ascii=False))
+        if self.path == "/api/release":
+            try:
+                start_release(body.get("project"), str(body.get("tag") or "").strip(), body.get("sha"),
+                              bool(body.get("confirmed")))
+                return self.send(200, "{}")
+            except ValueError as e:
+                return self.send(400, json.dumps({"error": str(e)}, ensure_ascii=False))
+            except Exception as e:
+                return self.send(500, json.dumps({"error": str(e)[:400]}, ensure_ascii=False))
         if self.path == "/api/env/run":
             try:
                 return self.send(200, json.dumps({"cmd": run_in_terminal(body.get("key"))}, ensure_ascii=False))

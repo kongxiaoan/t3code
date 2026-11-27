@@ -15,7 +15,15 @@
       "path": "group/project",
       "dir": "/absolute/path/to/project",
       "short": "proj",
-      "review_all": true
+      "review_all": true,
+      "release": {
+        "environment": "production",
+        "images_job": "images:release",
+        "deploy_job": "deploy:prod",
+        "ready_var": "",
+        "migration_paths": [],
+        "target": "生产"
+      }
     },
     {
       "github": "owner/repo",
