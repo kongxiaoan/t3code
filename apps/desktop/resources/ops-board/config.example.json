@@ -4,6 +4,7 @@
   "gitlab_user": "your-gitlab-username",
   "gitlab_aliases": [],
   "gitlab_migrate_from": [],
+  "github_user": "your-github-login",
   "feishu_open_id": "ou_xxx",
   "feishu_name": "你的飞书名字",
   "refresh_seconds": 180,
@@ -15,6 +16,11 @@
       "dir": "/absolute/path/to/project",
       "short": "proj",
       "review_all": true
+    },
+    {
+      "github": "owner/repo",
+      "dir": "/absolute/path/to/other-project",
+      "short": "other"
     }
   ],
   "default_dir": "/absolute/path/to/project"

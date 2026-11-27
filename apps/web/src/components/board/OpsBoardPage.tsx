@@ -1,3 +1,4 @@
+import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "~/components/WorkspaceBreadcrumb";
@@ -30,6 +31,36 @@ export function OpsBoardPage() {
 
 function BoardFrame({ onRetry }: { readonly onRetry: () => void }) {
   const [status, setStatus] = useState<"checking" | "up" | "down">("checking");
+  const navigate = useNavigate();
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for the board iframe asking to open one of its sessions
+  useEffect(() => {
+    const boardOrigin = new URL(OPS_BOARD_URL).origin;
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== boardOrigin) return;
+      const request = event.data as {
+        readonly type?: unknown;
+        readonly environmentId?: unknown;
+        readonly threadId?: unknown;
+      } | null;
+      if (
+        request?.type !== "ops-board:open-thread" ||
+        typeof request.environmentId !== "string" ||
+        typeof request.threadId !== "string"
+      )
+        return;
+      (event.source as Window | null)?.postMessage(
+        { type: "ops-board:open-thread:ack" },
+        { targetOrigin: boardOrigin },
+      );
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: request.environmentId, threadId: request.threadId },
+      });
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [navigate]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls the local board service (a separate process) until it answers
   useEffect(() => {
@@ -75,7 +106,8 @@ function BoardFrame({ onRetry }: { readonly onRetry: () => void }) {
         <>
           <p>
             {
-              "看板服务没有运行（127.0.0.1:7788）。桌面端启动时会自动拉起它，日志在 ~/.ops-board/server.log。"
+              // oxlint-disable-next-line t3code/no-untranslated-copy -- personal fork page
+              "看板服务没有运行（127.0.0.1:7788）。桌面端启动时会自动拉起它，需要 /usr/bin/python3：没有的话在终端运行 xcode-select --install 装命令行工具，再重开天机阁。日志在 ~/.ops-board/server.log。"
             }
           </p>
           <button

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Local ops board: GitLab MRs / issues / todos, Feishu chats and T3 threads on one kanban.
+"""Local ops board: GitLab MRs / issues / todos, GitHub PRs / issues, Feishu chats and T3 threads on one kanban.
 
 Reads only, except POST /api/launch which starts a T3 thread in the project's folder
 (`t3 thread start`). Binds to 127.0.0.1; every POST needs the per-run token embedded in the page.
 """
-import json, os, re, secrets, subprocess, threading, time, traceback
+import json, os, re, secrets, shlex, shutil, subprocess, sys, threading, time, traceback
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,21 +14,53 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # Personal settings (GitLab user, Feishu id, project folders) live outside the app: ~/.ops-board/config.json.
 DATA_DIR = os.environ.get("OPS_BOARD_HOME") or os.path.expanduser("~/.ops-board")
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
-if not os.path.exists(CONFIG_PATH):
-    os.makedirs(DATA_DIR, exist_ok=True)
-    with open(os.path.join(HERE, "config.example.json")) as src, open(CONFIG_PATH, "w") as dst:
-        dst.write(src.read())
-CFG = json.load(open(CONFIG_PATH))
+# Everything a person sets in the board's settings panel; config.json overrides these.
+DEFAULTS = {
+    "port": 7788,
+    "refresh_seconds": 180,
+    "gitlab_host": "gitlab.fluxvitae.com",
+    "gitlab_user": "",
+    "gitlab_aliases": [],
+    "gitlab_migrate_from": [],
+    "github_user": "",
+    "feishu_open_id": "",
+    "feishu_name": "",
+    "feishu_chats": 14,
+    "feishu_hours": 48,
+    "projects": [],
+    "default_dir": "",
+    "models": {"simple": "claude-opus-5-5", "hard": "claude-fable-5-2"},
+    "t3_provider": "",
+}
+os.makedirs(DATA_DIR, exist_ok=True)
+CFG = {**DEFAULTS, **(json.load(open(CONFIG_PATH)) if os.path.exists(CONFIG_PATH) else {})}
 # Apps started from Finder get a bare PATH; glab, lark-cli and t3 live in these.
 os.environ["PATH"] = os.pathsep.join([os.path.expanduser("~/.local/bin"), "/opt/homebrew/bin", "/usr/local/bin",
                                       os.environ.get("PATH", "/usr/bin:/bin")])
-HOST = CFG.get("gitlab_host", "gitlab.fluxvitae.com")
-ME = CFG["gitlab_user"]
-ALIASES = set([ME] + CFG.get("gitlab_aliases", []))
-FS_ME = CFG["feishu_open_id"]
 TOKEN = secrets.token_urlsafe(24)
 STATE_FILE = os.path.join(DATA_DIR, "launches.json")
 PORT = CFG.get("port", 7788)
+wake = threading.Event()
+
+
+def apply_config(cfg):
+    """Make a saved config live without restarting; the refresh loop and every source read these."""
+    global CFG, HOST, ME, ALIASES, FS_ME, GITLAB_PROJECTS, GITHUB_PROJECTS, MODELS
+    CFG = {**DEFAULTS, **cfg}
+    HOST = CFG["gitlab_host"]
+    ME = CFG["gitlab_user"]
+    ALIASES = set([ME] + CFG["gitlab_aliases"]) - {""}
+    FS_ME = CFG["feishu_open_id"]
+    # A project with "github": "owner/repo" is watched on GitHub; the rest are GitLab projects ("path").
+    GITLAB_PROJECTS = [p for p in CFG["projects"] if not p.get("github")]
+    GITHUB_PROJECTS = [p for p in CFG["projects"] if p.get("github")]
+    MODELS = {**DEFAULTS["models"], **{k: v for k, v in (CFG.get("models") or {}).items() if v}}
+    user_ids.clear()
+    gh_login.clear()
+
+
+def default_dir():
+    return CFG.get("default_dir") or next((p["dir"] for p in CFG["projects"]), os.path.expanduser("~"))
 
 state = {"items": [], "sessions": [], "errors": [], "notices": [], "updated": None, "refreshing": False}
 lock = threading.Lock()
@@ -65,7 +97,7 @@ def lark(args):
 
 
 # Sessions run on the cheaper model unless the action needs real judgment or writes code.
-MODELS = {"simple": "claude-opus-5-5", "hard": "claude-fable-5-2", **CFG.get("models", {})}
+MODELS = dict(DEFAULTS["models"])
 MODEL_NAMES = {"claude-opus-5-5": "Opus 5.5", "claude-fable-5-2": "Fable 5.2"}
 detected_provider = {}
 
@@ -288,7 +320,12 @@ def migrate_old_accounts(projs, errors, notices):
 def gitlab_items(errors, notices):
     items = []
     projs = []
-    for p in CFG["projects"]:
+    if not GITLAB_PROJECTS:
+        return items
+    if not ME:
+        errors.append("设置里还没填 GitLab 用户名")
+        return items
+    for p in GITLAB_PROJECTS:
         try:
             meta = gl(f"projects/{quote(p['path'], safe='')}")
             projs.append({**p, "id": meta["id"]})
@@ -322,6 +359,7 @@ def gitlab_items(errors, notices):
                 "dir": p["dir"], "ref": f"#{i['iid']}", "title": i["title"], "url": url,
                 "author": i["author"]["username"], "reason": "指派给我",
                 "chips": [{"t": l, "c": "muted"} for l in i.get("labels", [])[:3]],
+                "labels": i.get("labels", []),
                 "updated": i["updated_at"], "excerpt": None,
                 "gl": {"type": "issue", "path": path, "iid": i["iid"]},
                 "actions": [
@@ -364,6 +402,218 @@ def gitlab_items(errors, notices):
             })
     except Exception as e:
         errors.append(str(e))
+    return items
+
+
+# ---------------------------------------------------------------- GitHub
+
+
+def gh_text(args, stdin=None, timeout=60):
+    code, out, err = sh(["gh", *args], stdin=stdin, timeout=timeout)
+    if code != 0:
+        raise RuntimeError(f"gh {' '.join(args[:3])}: {(err or out).strip()[:200]}")
+    return out
+
+
+def ghj(args, stdin=None, timeout=60):
+    return json.loads(gh_text(args, stdin, timeout))
+
+
+gh_login = {}
+
+
+def gh_me():
+    if "me" not in gh_login:
+        gh_login["me"] = CFG.get("github_user") or ghj(["api", "user"])["login"]
+    return gh_login["me"]
+
+
+# Members can be nudged on Feishu; anyone else is an outside contributor reached on the PR itself.
+INSIDE = {"OWNER", "MEMBER", "COLLABORATOR"}
+PR_FIELDS = ("number,title,url,author,isDraft,isCrossRepository,maintainerCanModify,reviewRequests,reviewDecision,"
+             "mergeStateStatus,mergeable,statusCheckRollup,assignees,updatedAt,createdAt,changedFiles,latestReviews,"
+             "headRefName,baseRefName,headRefOid")
+CHECK_OK = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+CHECK_BAD = {"FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ERROR"}
+
+
+def gh_checks(rollup):
+    """(status, failed names, waiting-for-approval) in GitLab pipeline terms."""
+    if not rollup:
+        return None, [], False
+    states = [(c.get("name") or c.get("context") or "?", (c.get("conclusion") or c.get("state") or c.get("status") or "").upper())
+              for c in rollup]
+    failed = [n for n, s in states if s in CHECK_BAD]
+    approval = any(s == "ACTION_REQUIRED" for _, s in states)
+    if failed:
+        return "failed", failed, approval
+    if approval:
+        return "approval", [], True
+    if all(s in CHECK_OK for _, s in states):
+        return "success", [], False
+    return "running", [], False
+
+
+def gh_waiting_runs(repo):
+    """Head SHAs whose workflow runs wait for a maintainer to approve them (outside contributors' forks)."""
+    runs = ghj(["api", f"repos/{repo}/actions/runs?status=action_required&per_page=50"]).get("workflow_runs", [])
+    return {r["head_sha"] for r in runs}
+
+
+def head_commit_at(repo, sha):
+    return ts(ghj(["api", f"repos/{repo}/commits/{sha}"])["commit"]["committer"]["date"])
+
+
+def classify_pr(p, pr, assoc, waiting):
+    repo, me = p["github"], gh_me()
+    n = pr["number"]
+    author = (pr.get("author") or {}).get("login", "?")
+    outside = assoc.get(n, "MEMBER") not in INSIDE
+    mine = author == me
+    fork = pr.get("isCrossRepository")
+    can_push = (not fork) or bool(pr.get("maintainerCanModify"))
+    ci, failed, approval = gh_checks(pr.get("statusCheckRollup"))
+    if pr.get("headRefOid") in waiting:
+        approval = True
+    conflicts = pr.get("mergeable") == "CONFLICTING"
+    behind = pr.get("mergeStateStatus") == "BEHIND"
+    decision = pr.get("reviewDecision")
+    reviews = {r["author"]["login"]: r for r in pr.get("latestReviews", []) if r.get("author")}
+    my_review = reviews.get(me)
+    my_at = ts(my_review["submittedAt"]) if my_review else 0
+    # The list query can't afford commit history; look up the head only when it decides re-review.
+    head_at = head_commit_at(repo, pr["headRefOid"]) if my_review else 0
+    requested = [r.get("login") or r.get("name") or r.get("slug") for r in pr.get("reviewRequests", [])]
+    asked_me = me in requested
+    approved_by = [a for a, r in reviews.items() if r["state"] == "APPROVED"]
+    others = [r for r in requested if r != me]
+
+    chips = []
+    if approval:
+        chips.append({"t": "CI 等维护者批准运行", "c": "warn"})
+    if ci != "approval":
+        chips.append({"t": {"success": "CI 通过", "failed": "CI 失败", "running": "CI 运行中", None: "当前提交无 CI"}[ci],
+                      "c": {"success": "ok", "failed": "bad", None: "muted"}.get(ci, "warn")})
+    if conflicts: chips.append({"t": "有冲突", "c": "bad"})
+    elif behind: chips.append({"t": "落后 main", "c": "warn"})
+    if outside: chips.append({"t": "外部贡献者", "c": "muted"})
+    if fork: chips.append({"t": "fork" + ("" if can_push else " · 未允许维护者推送"), "c": "muted" if can_push else "warn"})
+    if approved_by: chips.append({"t": "已批准 " + ",".join(approved_by), "c": "ok"})
+    if decision == "CHANGES_REQUESTED": chips.append({"t": "有人要求修改", "c": "warn"})
+    if requested: chips.append({"t": "审查人 " + ",".join(requested), "c": "muted"})
+
+    url = pr["url"]
+    ref = f"{repo}#{n}"
+    rules = ("仓库规矩：行为以 docs/zh-CN/spec/ 为准，改行为要同 PR 改规格，改事件格式、K1–K14 或操作契约要先有决策记录；"
+             "合并只由维护者做，不要合并、不要变基、不要强推。")
+    review_prompt = (
+        f"审查 GitHub PR {ref}（{url}）「{pr['title']}」，作者 {author}{'（外部贡献者）' if outside else ''}。"
+        f"用 gh 读描述、完整 diff 和已有评审；{rules}"
+        f"干净就 gh pr review --approve；有问题就提行内评论并 --request-changes，评论用英文。"
+        + ("CI 在等维护者批准运行的话，先看过 diff 没有可疑改动（workflow、脚本、密钥相关）再告诉我，由我决定要不要批准运行。" if approval else "")
+        + "结果用中文告诉我。" + NO_MSG)
+    if outside:
+        nudge_prompt = (f"GitHub PR {ref}（{url}）「{pr['title']}」在等作者 {author}（外部贡献者，不在飞书）。"
+                        f"看下卡在哪里（冲突、CI、要求修改的评审），在 PR 上留一条英文评论说清楚需要对方做什么，简短友好。")
+    else:
+        nudge_prompt = (f"GitHub PR {ref}（{url}）「{pr['title']}」在等作者 {author}。看下卡在哪里（冲突、CI、要求修改的评审），"
+                        f"在飞书上私信对方（GitHub 账号 {author}，先确认对应的是谁）说清楚需要做什么，简短。")
+    fix_prompt = (f"我的 GitHub PR {ref}（{url}）「{pr['title']}」需要处理：看失败的检查、冲突和要求修改的评审，"
+                  f"在 {pr['headRefName']} 上修好推上去。只追加提交，不变基、不强推；落后或冲突就把 main 合并进来。"
+                  f"提交用 Conventional Commits，带 DCO 签名（-s），不加 AI 署名。" + NO_MSG)
+    nudge_maint = (f"我的 GitHub PR {ref}（{url}）「{pr['title']}」已经可以合并，在等维护者。看下还差什么（批准数、检查），"
+                   f"在飞书上私信 Jasper 请他看一下，简短。")
+    files = pr.get("changedFiles") or 0
+    review_tier = tier("simple", f"改动小（{files} 个文件）") if 0 < files <= 3 else tier("hard", "审查要读完整 diff 做判断")
+    tiers = {review_prompt: review_tier, fix_prompt: tier("hard", "要改代码修检查、冲突或评审意见")}
+    act = lambda label, prompt, primary=False: {"label": label, "prompt": prompt, "primary": primary,
+                                                **tiers.get(prompt, SIMPLE)}
+    look = act("看一下", f"看一下 GitHub PR {ref}（{url}）「{pr['title']}」是什么、卡在哪，只汇报不改动。" + NO_MSG)
+
+    if pr.get("isDraft"):
+        col, reason, actions = "draft", "草稿", [look]
+    elif mine:
+        if ci == "failed" or conflicts or decision == "CHANGES_REQUESTED":
+            col = "act"
+            reason = "我的 PR：" + "、".join(x for x, y in [("CI 失败", ci == "failed"), ("有冲突", conflicts),
+                                                          ("被要求修改", decision == "CHANGES_REQUESTED")] if y)
+            actions = [act("修复", fix_prompt, True)]
+        elif decision == "APPROVED" and ci == "success":
+            col, reason, actions = "wait", "我的 PR 已批准，等维护者合并", [act("催维护者", nudge_maint)]
+        else:
+            col, reason = "wait", "我的 PR，等审查" if ci != "running" else "我的 PR，等 CI"
+            actions = [act("催维护者", nudge_maint), look]
+    elif my_review and head_at <= my_at + 60:
+        if my_review["state"] == "APPROVED":
+            col, reason, actions = "wait", "我已批准，等维护者合并", [look]
+        else:
+            col, reason = "wait", "我已评审，等作者修改"
+            actions = [act("催作者", nudge_prompt), act("重新审", review_prompt)]
+    elif my_review:
+        col, reason, actions = "act", "我评审后作者有新提交，等我复查", [act("复查", review_prompt, True)]
+    elif asked_me or p.get("review_all"):
+        col, reason = "act", "请我审查" if asked_me else "待我审查"
+        if approval:
+            reason += "（CI 等批准运行）"
+        actions = [act("审查", review_prompt, True)]
+    elif others:
+        col, reason, actions = "other", "等 " + ",".join(others) + " 审查", [act("我来审", review_prompt), look]
+    else:
+        col, reason, actions = "other", "别人的 PR，没请我审", [act("我来审", review_prompt), look]
+
+    return {
+        "id": f"pr:{repo}#{n}", "kind": "mr", "col": col, "project": p["short"], "dir": p["dir"],
+        "ref": f"#{n}", "title": pr["title"], "url": url, "author": author, "reason": reason,
+        "chips": chips, "updated": pr["updatedAt"], "excerpt": None, "actions": actions,
+        "gl": {"type": "mr", "forge": "github", "path": repo, "iid": n},
+    }
+
+
+def github_items(errors):
+    items = []
+    if not GITHUB_PROJECTS:
+        return items
+    try:
+        me = gh_me()
+    except Exception as e:
+        errors.append(f"GitHub 账号: {e}")
+        return items
+    for p in GITHUB_PROJECTS:
+        repo = p["github"]
+        try:
+            prs_f = io.submit(ghj, ["pr", "list", "-R", repo, "--state", "open", "--limit", "100", "--json", PR_FIELDS])
+            assoc_f = io.submit(ghj, ["api", f"repos/{repo}/pulls?state=open&per_page=100"])
+            wait_f = io.submit(gh_waiting_runs, repo)
+            issues_f = io.submit(ghj, ["issue", "list", "-R", repo, "--state", "open", "--assignee", me, "--limit", "100",
+                                       "--json", "number,title,url,author,labels,updatedAt"])
+            assoc = {x["number"]: x.get("author_association") for x in assoc_f.result()}
+            try:
+                waiting = wait_f.result()
+            except Exception:
+                waiting = set()
+            futs = [(pr, mrpool.submit(classify_pr, p, pr, assoc, waiting)) for pr in prs_f.result()]
+            for pr, f in futs:
+                try:
+                    items.append(f.result())
+                except Exception as e:
+                    errors.append(f"{repo}#{pr.get('number')}: {e}")
+            for i in issues_f.result():
+                ref, url = f"{repo}#{i['number']}", i["url"]
+                items.append({
+                    "id": f"ghissue:{ref}", "kind": "issue", "col": "issue", "project": p["short"], "dir": p["dir"],
+                    "ref": f"#{i['number']}", "title": i["title"], "url": url,
+                    "author": (i.get("author") or {}).get("login", "?"), "reason": "指派给我",
+                    "chips": [{"t": l["name"], "c": "muted"} for l in i.get("labels", [])[:3]],
+                    "labels": [l["name"] for l in i.get("labels", [])],
+                    "updated": i["updatedAt"], "excerpt": None,
+                    "gl": {"type": "issue", "forge": "github", "path": repo, "iid": i["number"]},
+                    "actions": [
+                        {"label": "处理", "primary": True, **tier("hard", "可能要写代码实现"), "prompt": f"处理 GitHub issue {ref}（{url}）「{i['title']}」：先读 issue 和讨论，判断要做什么；需要改代码就从最新 main 拉分支实现并开 PR（英文、Conventional Commits、DCO 签名、不加 AI 署名，行为改动同 PR 改 docs/zh-CN/spec/），要别人定的事先告诉我。" + NO_MSG},
+                        {"label": "梳理现状", **SIMPLE, "prompt": f"梳理 GitHub issue {ref}（{url}）「{i['title']}」的现状：做到哪了、关联的 PR、还差什么、要谁定什么。只汇报不改动。" + NO_MSG},
+                    ],
+                })
+        except Exception as e:
+            errors.append(f"GitHub {repo}: {e}")
     return items
 
 
@@ -507,6 +757,140 @@ def issue_full_detail(path, iid):
     }
 
 
+GH_THREADS = """query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){
+reviewThreads(first:60){nodes{isResolved path line comments(first:6){nodes{author{login} body createdAt url}}}}}}}"""
+JOB_URL = re.compile(r"/actions/runs/\d+/job/(\d+)")
+
+
+def gh_job_log(repo, job_id):
+    out = gh_text(["run", "view", "-R", repo, "--job", job_id, "--log-failed"], timeout=40)
+    # Lines are "<job>\t<step>\t<timestamp> <text>".
+    lines = [re.sub(r"^\S+Z ", "", l.split("\t", 2)[-1]) for l in out.splitlines()]
+    return log_tail("\n".join(lines))
+
+
+def gh_pr_full_detail(repo, n):
+    owner, name = repo.split("/", 1)
+    one_f = io.submit(ghj, ["pr", "view", str(n), "-R", repo, "--json",
+                            "title,body,author,isDraft,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefName,"
+                            "changedFiles,additions,deletions,statusCheckRollup,latestReviews,reviewRequests,comments,reviews,commits"])
+    thr_f = io.submit(ghj, ["api", "graphql", "-f", f"query={GH_THREADS}", "-f", f"owner={owner}", "-f", f"name={name}",
+                            "-F", f"n={n}"])
+    one = one_f.result()
+    problems, threads, recent = [], [], []
+
+    def bad(t):
+        problems.append({"t": t, "c": "bad"})
+
+    def warn(t):
+        problems.append({"t": t, "c": "warn"})
+
+    if one.get("isDraft"):
+        warn("还是草稿")
+    if one.get("mergeable") == "CONFLICTING":
+        bad(f"和 {one['baseRefName']} 有冲突，需要在源分支上合并 {one['baseRefName']} 解决")
+    state = one.get("mergeStateStatus")
+    if state == "BEHIND":
+        warn(f"落后 {one['baseRefName']}")
+    rollup = one.get("statusCheckRollup") or []
+    ci_status, failed, approval = gh_checks(rollup)
+    if approval:
+        warn("CI 在等维护者批准运行（外部贡献者的 fork），批准前先看 diff 有没有改 workflow 或脚本")
+    ci = None
+    if rollup:
+        jobs, tails = [], {}
+        for c in rollup:
+            st = (c.get("conclusion") or c.get("state") or c.get("status") or "").lower()
+            job = {"name": c.get("name") or c.get("context") or "?", "stage": c.get("workflowName") or "",
+                   "status": {"failure": "failed", "timed_out": "failed", "error": "failed", "in_progress": "running",
+                              "queued": "pending", "": "running"}.get(st, st),
+                   "url": c.get("detailsUrl") or c.get("targetUrl")}
+            m = JOB_URL.search(job["url"] or "")
+            if job["status"] == "failed" and m and len(tails) < 3:
+                tails[id(job)] = io.submit(gh_job_log, repo, m.group(1))
+            jobs.append(job)
+        for job in jobs:
+            if id(job) in tails:
+                try:
+                    job["log"] = tails[id(job)].result()
+                except Exception as e:
+                    job["log"] = [f"（日志没取到：{e}）"]
+        jobs.sort(key=lambda j: (j["status"] != "failed", j["status"] != "running"))
+        ci = {"status": ci_status, "url": f"https://github.com/{repo}/pull/{n}/checks", "jobs": jobs}
+        if failed:
+            bad("检查失败：" + "、".join(failed))
+        elif ci_status == "running":
+            warn("CI 还在跑")
+    else:
+        warn("当前提交没有检查")
+
+    try:
+        nodes = thr_f.result()["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
+    except Exception:
+        nodes = []
+    for t in nodes:
+        cs = (t.get("comments") or {}).get("nodes") or []
+        if t.get("isResolved") or not cs:
+            continue
+        first = cs[0]
+        threads.append({
+            "author": (first.get("author") or {}).get("login", "?"), "at": first["createdAt"], "file": t.get("path"),
+            "line": t.get("line"), "body": first["body"][:2000],
+            "replies": [{"author": (c.get("author") or {}).get("login", "?"), "body": c["body"][:800]} for c in cs[1:6]],
+            "url": first["url"],
+        })
+    if threads:
+        warn(f"{len(threads)} 条未解决讨论")
+    decision = one.get("reviewDecision")
+    if decision == "CHANGES_REQUESTED":
+        warn("有审查人要求修改")
+    elif decision == "REVIEW_REQUIRED":
+        warn("还需要审查批准")
+    for c in one.get("comments", []):
+        recent.append({"author": (c.get("author") or {}).get("login", "?"), "at": c["createdAt"], "body": c["body"][:600]})
+    for r in one.get("reviews", []):
+        if r.get("body") or r["state"] != "COMMENTED":
+            label = {"APPROVED": "批准", "CHANGES_REQUESTED": "要求修改", "COMMENTED": "评审"}.get(r["state"], r["state"])
+            recent.append({"author": (r.get("author") or {}).get("login", "?"), "at": r.get("submittedAt") or "",
+                           "body": f"[{label}] " + (r.get("body") or "")[:600]})
+    recent.sort(key=lambda x: x["at"], reverse=True)
+    reviews = {r["author"]["login"]: r["state"] for r in one.get("latestReviews", []) if r.get("author")}
+    return {
+        "problems": problems,
+        "facts": {"状态": {"CLEAN": "可以合并（由维护者合并）", "BLOCKED": "被分支保护规则拦着", "BEHIND": "落后目标分支",
+                           "DIRTY": "有冲突", "UNSTABLE": "有检查没通过", "HAS_HOOKS": "可以合并", "DRAFT": "草稿",
+                           "UNKNOWN": "GitHub 还在计算"}.get(state, state),
+                  "分支": f"{one['headRefName']} → {one['baseRefName']}",
+                  "改动": f"{one.get('changedFiles') or '?'} 个文件，+{one.get('additions', 0)} −{one.get('deletions', 0)}",
+                  "作者": (one.get("author") or {}).get("login", "?"),
+                  "审查人": ", ".join(r.get("login") or r.get("name") or "?" for r in one.get("reviewRequests", [])) or "无",
+                  "已批准": ", ".join(a for a, s in reviews.items() if s == "APPROVED") or "无"},
+        "ci": ci, "threads": threads, "recent": recent[:8],
+        "description": (one.get("body") or "")[:4000],
+    }
+
+
+def gh_issue_full_detail(repo, n):
+    one = ghj(["issue", "view", str(n), "-R", repo, "--json",
+               "body,labels,milestone,assignees,comments,closedByPullRequestsReferences"])
+    # The references carry only number and url.
+    refs = [io.submit(ghj, ["pr", "view", str(m["number"]), "-R", repo, "--json", "number,title,state,url"])
+            for m in (one.get("closedByPullRequestsReferences") or [])[:6]]
+    mrs = [{"ref": f"#{m['number']}", "title": m["title"], "state": m["state"].lower(), "url": m["url"]}
+           for m in (f.result() for f in refs)]
+    problems = [] if any(m["state"] == "open" for m in mrs) else [{"t": "还没有进行中的 PR", "c": "warn"}]
+    return {
+        "problems": problems,
+        "facts": {"标签": ", ".join(l["name"] for l in one.get("labels", [])) or "无",
+                  "里程碑": (one.get("milestone") or {}).get("title") or "无",
+                  "指派": ", ".join(a["login"] for a in one.get("assignees", [])) or "无"},
+        "mrs": mrs,
+        "recent": sorted([{"author": (c.get("author") or {}).get("login", "?"), "at": c["createdAt"], "body": c["body"][:600]}
+                          for c in one.get("comments", [])], key=lambda x: x["at"], reverse=True)[:8],
+        "description": (one.get("body") or "")[:4000],
+    }
+
+
 def item_detail(item_id):
     with lock:
         it = next((x for x in state["items"] if x["id"] == item_id), None)
@@ -515,6 +899,9 @@ def item_detail(item_id):
     ref = it.get("gl")
     if not ref:
         return {"problems": [], "facts": {}, "recent": [], "lines": it.get("lines")}
+    if ref.get("forge") == "github":
+        fn = gh_pr_full_detail if ref["type"] == "mr" else gh_issue_full_detail
+        return fn(ref["path"], ref["iid"])
     if ref["type"] == "mr":
         return mr_full_detail(ref["path"], ref["iid"])
     return issue_full_detail(ref["path"], ref["iid"])
@@ -525,6 +912,8 @@ def item_detail(item_id):
 
 def feishu_items(errors):
     items = []
+    if not FS_ME:
+        return items
     hours = CFG.get("feishu_hours", 48)
     since = datetime.now(timezone(timedelta(hours=8))) - timedelta(hours=hours)
     try:
@@ -552,7 +941,7 @@ def feishu_items(errors):
         sender = last.get("sender", {})
         mine_idx = next((i for i, m in enumerate(msgs) if m.get("sender", {}).get("id") == FS_ME), len(msgs))
         unanswered = msgs[:mine_idx]
-        mention = lambda m: FS_ME in json.dumps(m.get("mentions", []), ensure_ascii=False) or f"@{CFG['feishu_name']}" in (m.get("content") or "")
+        mention = lambda m: FS_ME in json.dumps(m.get("mentions", []), ensure_ascii=False) or f"@{CFG.get('feishu_name') or '-'}" in (m.get("content") or "")
         if p2p:
             need = bool(unanswered) and sender.get("sender_type") == "user" and sender.get("id") != FS_ME
         else:
@@ -568,7 +957,7 @@ def feishu_items(errors):
             f"我确认后再用 lark-cli im +messages-send --as user {target} 发出去。")
         items.append({
             "id": f"feishu:{c['chat_id']}", "kind": "feishu", "col": "act" if need else "feishu",
-            "project": "飞书", "dir": CFG["default_dir"], "ref": "私聊" if p2p else "群", "title": name,
+            "project": "飞书", "dir": default_dir(), "ref": "私聊" if p2p else "群", "title": name,
             "url": last.get("message_app_link"), "author": sender.get("name", ""),
             "reason": ("等我回复" if p2p else "@我，未回复") if need else f"{len(msgs)} 条（{hours}h 内）",
             "chips": [{"t": f"{len(unanswered)} 条未回", "c": "warn"}] if need and unanswered else [],
@@ -659,25 +1048,143 @@ def set_dismissed(item_id, updated, undo):
                 it["dismissed"] = not undo
 
 
+ISSUE_STATE_FILE = os.path.join(DATA_DIR, "issue_status.json")
+ISSUE_STATES = ("doing", "blocked", "todo")
+# The team's GitLab workflow labels. pending-acceptance means the work is done and someone else
+# is checking it, so it counts as in progress rather than waiting on me.
+DOING_LABELS = {"workflow::in-progress", "workflow::ready-for-review", "workflow::pending-acceptance"}
+BLOCKED_WORDS = ("block", "阻塞", "受阻", "卡住")
+
+
+def load_issue_states():
+    try:
+        return json.load(open(ISSUE_STATE_FILE))
+    except Exception:
+        return {}
+
+
+def label_state(labels):
+    if any(w in l.lower() for l in labels for w in BLOCKED_WORDS):
+        return "blocked"
+    if any(l in DOING_LABELS for l in labels):
+        return "doing"
+    return None
+
+
+def mark_issue_states(items):
+    """Status set by hand on the board wins over labels; it stays local and never touches GitLab or GitHub."""
+    manual = load_issue_states()
+    for it in items:
+        if it["kind"] != "issue":
+            continue
+        if manual.get(it["id"]) in ISSUE_STATES:
+            it["istate"], it["istate_manual"] = manual[it["id"]], True
+        else:
+            it["istate"], it["istate_manual"] = label_state(it.get("labels") or []), False
+
+
+def set_issue_state(item_id, value):
+    with dismiss_lock:
+        d = load_issue_states()
+        if value in ISSUE_STATES:
+            d[item_id] = value
+        else:
+            d.pop(item_id, None)
+        live = {it["id"] for it in state["items"]}
+        d = {k: v for k, v in d.items() if k in live}
+        json.dump(d, open(ISSUE_STATE_FILE, "w"), ensure_ascii=False, indent=1)
+    with lock:
+        for it in state["items"]:
+            if it["id"] == item_id:
+                it["istate"] = value if value in ISSUE_STATES else label_state(it.get("labels") or [])
+                it["istate_manual"] = value in ISSUE_STATES
+
+
 LAUNCH_SHOWN_FOR = 3 * 86400
 
 
+launches_lock = threading.Lock()
+BUSY = ("starting", "running")
+summary_cache = {}  # thread id -> (thread updatedAt, last reply)
+
+
+def session_show(tid, n=6):
+    code, out, err = sh(["t3", "thread", "show", tid, "--messages", str(n), "--json"], timeout=30)
+    if code != 0:
+        raise RuntimeError((err or out).strip()[:300])
+    d = json.loads(out)
+    t = d.get("thread") or {}
+    msgs = [m for m in d.get("messages") or [] if (m.get("text") or "").strip()]
+    reply = next((m["text"] for m in reversed(msgs) if m.get("role") == "assistant"), "")
+    return {"status": t.get("status"), "updated": t.get("updatedAt"), "link": t.get("link"),
+            "pending": t.get("pendingRequestCount") or 0, "model": MODEL_NAMES.get(t.get("model"), t.get("model")),
+            "prs": [{"url": p.get("url") or p.get("webUrl"), "title": p.get("title"), "state": p.get("state")}
+                    for p in t.get("pullRequests") or [] if isinstance(p, dict)],
+            "reply": reply[-12000:],
+            "messages": [{"role": m.get("role"), "text": m["text"][-4000:]} for m in msgs[-n:]]}
+
+
 def attach_launches(items, threads_by_id):
-    """Mark each card with the latest board-started session for it, so the same action isn't started twice."""
+    """Put the latest board-started session on its card: live status, its last reply, and whether I've read it."""
+    launches = load_launches()
     latest = {}
-    for tid, l in load_launches().items():
+    for tid, l in launches.items():
         src = l.get("source")
         if src and time.time() - l["at"] < LAUNCH_SHOWN_FOR and (src not in latest or l["at"] > latest[src][1]["at"]):
             latest[src] = (tid, l)
+    fetches = {}
     for it in items:
         hit = latest.get(it["id"])
         if not hit:
             continue
         tid, l = hit
         t = threads_by_id.get(tid, {})
+        status = t.get("status") or "unknown"
+        updated = t.get("updated")
+        seen = l.get("seen") or 0
         it["launch"] = {"thread": tid, "label": l.get("label") or (l.get("title") or "").split(" ")[0],
                         "model": MODEL_NAMES.get(l.get("model"), l.get("model")),
-                        "at": l["at"], "status": t.get("status") or "unknown", "link": t.get("link")}
+                        "at": l["at"], "status": status, "link": t.get("link"), "updated": updated,
+                        "unread": status not in BUSY and status != "unknown" and (ts(updated) or 0) > seen}
+        cached = summary_cache.get(tid)
+        if status in BUSY:
+            continue
+        if cached and cached[0] == updated:
+            it["launch"]["reply"] = cached[1]
+        else:
+            fetches[tid] = (it, updated, io.submit(session_show, tid, 2))
+    for tid, (it, updated, f) in fetches.items():
+        try:
+            reply = f.result()["reply"]
+        except Exception:
+            continue
+        summary_cache[tid] = (updated, reply)
+        it["launch"]["reply"] = reply
+
+
+def mark_seen(tid):
+    with launches_lock:
+        l = load_launches()
+        if tid not in l:
+            raise KeyError("不是看板开的会话")
+        l[tid]["seen"] = time.time()
+        json.dump(l, open(STATE_FILE, "w"), ensure_ascii=False, indent=1)
+    with lock:
+        for it in state["items"]:
+            if (it.get("launch") or {}).get("thread") == tid:
+                it["launch"]["unread"] = False
+
+
+def session_send(tid, message):
+    if tid not in load_launches():
+        raise KeyError("不是看板开的会话")
+    code, out, err = sh(["t3", "thread", "send", tid, "-"], stdin=message, timeout=60)
+    if code != 0:
+        raise RuntimeError((err or out).strip()[:400])
+    with lock:
+        for it in state["items"]:
+            if (it.get("launch") or {}).get("thread") == tid:
+                it["launch"].update(status="running", unread=False)
 
 
 def launch(dir_, prompt, title, source, label=None, model=None):
@@ -700,10 +1207,256 @@ def launch(dir_, prompt, title, source, label=None, model=None):
         tid = d.get("id") or d.get("threadId") or d.get("thread", {}).get("id")
     except Exception:
         tid = out.strip().split()[-1] if out.strip() else None
-    l = load_launches()
-    l[tid] = {"at": time.time(), "title": title, "source": source, "dir": dir_, "label": label, "model": model}
-    json.dump(l, open(STATE_FILE, "w"), ensure_ascii=False, indent=1)
+    with launches_lock:
+        l = load_launches()
+        l[tid] = {"at": time.time(), "title": title, "source": source, "dir": dir_, "label": label, "model": model}
+        json.dump(l, open(STATE_FILE, "w"), ensure_ascii=False, indent=1)
     return tid
+
+
+# ---------------------------------------------------------------- settings and environment
+
+SHORT = re.compile(r"^[\w.-]{1,24}$")
+REPO = re.compile(r"^[\w.-]+(/[\w.-]+)+$")
+
+
+def clean_config(body):
+    """The settings panel's form, checked and normalized; raises ValueError with a message for the panel."""
+    def text(k):
+        return str(body.get(k) or "").strip()
+
+    def names(k):
+        v = body.get(k) or []
+        v = v.split(",") if isinstance(v, str) else v
+        return [x.strip() for x in v if str(x).strip()]
+
+    def num(k, lo, hi):
+        name = {"refresh_seconds": "刷新间隔（秒）", "feishu_chats": "飞书会话数", "feishu_hours": "飞书小时数"}[k]
+        try:
+            v = int(body.get(k))
+        except (TypeError, ValueError):
+            raise ValueError(f"{name}要填数字")
+        if not lo <= v <= hi:
+            raise ValueError(f"{name}要在 {lo} 到 {hi} 之间")
+        return v
+
+    projects, shorts = [], set()
+    for i, p in enumerate(body.get("projects") or [], 1):
+        forge, repo = p.get("forge"), str(p.get("repo") or "").strip().strip("/")
+        dir_, short = os.path.expanduser(str(p.get("dir") or "").strip()), str(p.get("short") or "").strip()
+        if not repo and not dir_:
+            continue
+        if not REPO.match(repo):
+            raise ValueError(f"第 {i} 个项目的仓库要写成 group/project")
+        if not dir_ or not os.path.isabs(dir_):
+            raise ValueError(f"第 {i} 个项目的本地目录要写绝对路径")
+        if not SHORT.match(short) or short in shorts:
+            raise ValueError(f"第 {i} 个项目的简称要填，不能重复，只能用字母数字和 . _ -")
+        shorts.add(short)
+        out = {"github": repo} if forge == "github" else {"path": repo}
+        out.update(dir=dir_.rstrip("/"), short=short)
+        if p.get("review_all"):
+            out["review_all"] = True
+        projects.append(out)
+    cfg = {
+        "port": CFG.get("port", 7788),
+        "refresh_seconds": num("refresh_seconds", 30, 3600),
+        "gitlab_host": text("gitlab_host") or DEFAULTS["gitlab_host"],
+        "gitlab_user": text("gitlab_user"),
+        "gitlab_aliases": names("gitlab_aliases"),
+        "gitlab_migrate_from": names("gitlab_migrate_from"),
+        "github_user": text("github_user"),
+        "feishu_open_id": text("feishu_open_id"),
+        "feishu_name": text("feishu_name"),
+        "feishu_chats": num("feishu_chats", 1, 50),
+        "feishu_hours": num("feishu_hours", 1, 24 * 14),
+        "projects": projects,
+        "default_dir": os.path.expanduser(text("default_dir")).rstrip("/"),
+        "models": {"simple": text("model_simple") or DEFAULTS["models"]["simple"],
+                   "hard": text("model_hard") or DEFAULTS["models"]["hard"]},
+        "t3_provider": text("t3_provider"),
+    }
+    if cfg["feishu_open_id"] and not cfg["feishu_open_id"].startswith("ou_"):
+        raise ValueError("飞书 open_id 以 ou_ 开头，可以点「自动识别」")
+    if cfg["default_dir"] and cfg["default_dir"] not in {p["dir"] for p in projects}:
+        raise ValueError("默认目录要是某个项目的本地目录")
+    if any(p.get("path") for p in projects) and not cfg["gitlab_user"]:
+        raise ValueError("有 GitLab 项目时要填 GitLab 用户名")
+    return cfg
+
+
+def save_config(cfg):
+    if os.path.exists(CONFIG_PATH):
+        shutil.copyfile(CONFIG_PATH, CONFIG_PATH + ".bak")
+    tmp = CONFIG_PATH + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, CONFIG_PATH)
+    apply_config(cfg)
+    wake.set()
+
+
+def setup_needed():
+    """What is still missing before the board can show anything useful."""
+    out = []
+    if not CFG["projects"]:
+        out.append("还没添加要看的项目")
+    if GITLAB_PROJECTS and not ME:
+        out.append("还没填 GitLab 用户名")
+    if not CFG["feishu_open_id"]:
+        out.append("还没设置飞书账号（不用飞书可以忽略）")
+    missing = [p["short"] for p in CFG["projects"] if not os.path.isdir(p["dir"])]
+    if missing:
+        out.append("本地目录不存在：" + "、".join(missing))
+    return out
+
+
+def tool_ok(args, timeout=20):
+    try:
+        code, out, err = sh(args, timeout=timeout)
+        return code == 0, (out + err).strip()
+    except Exception as e:
+        return False, str(e)
+
+
+def lark_status():
+    ok, out = tool_ok(["lark-cli", "auth", "status"])
+    try:
+        user = json.loads(out)["identities"]["user"]
+        return user.get("status") == "ready", user
+    except Exception:
+        return False, {"message": out[:200]}
+
+
+def clone_url(p):
+    return f"https://github.com/{p['github']}.git" if p.get("github") else f"https://{HOST}/{p['path']}.git"
+
+
+def fix_commands():
+    """Whitelisted commands the panel may open in Terminal, by key; nothing else is ever run this way."""
+    cmds = {
+        "install_brew": '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"',
+        "install_clt": "xcode-select --install",
+        "install_glab": "brew install glab",
+        "install_gh": "brew install gh",
+        "install_node": "brew install node",
+        "install_lark": "npm install -g @larksuite/cli",
+        "glab_login": f"glab auth login --hostname {shlex.quote(HOST)}",
+        "gh_login": "gh auth login --hostname github.com --web",
+        "lark_init": "lark-cli config init",
+        "lark_login": "lark-cli auth login",
+    }
+    for p in CFG["projects"]:
+        cmds["clone:" + p["short"]] = (f"mkdir -p {shlex.quote(os.path.dirname(p['dir']))} && "
+                                       f"git clone {shlex.quote(clone_url(p))} {shlex.quote(p['dir'])}")
+    return cmds
+
+
+def env_checks():
+    has = lambda c: bool(shutil.which(c))
+    need_gl, need_gh, need_fs = bool(GITLAB_PROJECTS), bool(GITHUB_PROJECTS), bool(CFG["feishu_open_id"])
+    jobs = {}
+    if has("glab") and need_gl:
+        jobs["glab"] = io.submit(tool_ok, ["glab", "auth", "status", "--hostname", HOST])
+    if has("gh") and need_gh:
+        jobs["gh"] = io.submit(tool_ok, ["gh", "auth", "status", "--hostname", "github.com"])
+    if has("lark-cli"):
+        jobs["lark"] = io.submit(lark_status)
+    out = []
+
+    def add(key, name, ok, detail, fixes=(), optional=False):
+        out.append({"key": key, "name": name, "ok": ok, "detail": detail, "optional": optional,
+                    "fixes": [{"label": l, "cmd": c} for l, c in fixes]})
+
+    add("python", "Python", sys.version_info >= (3, 9), f"{sys.executable} {sys.version.split()[0]}",
+        [("装命令行工具", "install_clt")])
+    add("git", "git", has("git"), shutil.which("git") or "没装", [("装命令行工具", "install_clt")])
+    add("brew", "Homebrew", has("brew"), shutil.which("brew") or "没装，下面的安装按钮要用它",
+        [("安装 Homebrew", "install_brew")], optional=True)
+    add("t3", "t3 命令", has("t3"), shutil.which("t3") or "没找到：打开一次天机阁会自动装到 ~/.local/bin")
+    if not has("glab"):
+        add("glab", "glab（GitLab）", False, "没装", [("安装", "install_glab")], optional=not need_gl)
+    elif need_gl:
+        ok, msg = jobs["glab"].result()
+        add("glab", "glab（GitLab）", ok, f"已登录 {HOST}" if ok else f"没登录 {HOST}", [("登录", "glab_login")])
+    else:
+        add("glab", "glab（GitLab）", True, "已安装（没有 GitLab 项目）", optional=True)
+    if not has("gh"):
+        add("gh", "gh（GitHub）", False, "没装", [("安装", "install_gh")], optional=not need_gh)
+    elif need_gh:
+        ok, msg = jobs["gh"].result()
+        who = re.search(r"account (\S+)", msg)
+        add("gh", "gh（GitHub）", ok, f"已登录 {who.group(1) if who else ''}" if ok else "没登录 github.com",
+            [("登录", "gh_login")])
+    else:
+        add("gh", "gh（GitHub）", True, "已安装（没有 GitHub 项目）", optional=True)
+    if not has("lark-cli"):
+        add("lark", "lark-cli（飞书）", False, "没装" + ("" if has("npm") else "，要先装 Node"),
+            [("安装", "install_lark")] if has("npm") else [("安装 Node", "install_node")], optional=not need_fs)
+    else:
+        ok, user = jobs["lark"].result()
+        if ok:
+            add("lark", "lark-cli（飞书）", True, f"已登录 {user.get('userName', '')}", optional=not need_fs)
+        else:
+            msg = user.get("message", "")
+            uninit = "config" in msg.lower() or "init" in msg.lower() or not user.get("status")
+            add("lark", "lark-cli（飞书）", False,
+                ("还没初始化：要公司飞书应用的 app id 和 secret，找管理员要" if uninit else "没登录") ,
+                ([("初始化", "lark_init")] if uninit else []) + [("登录", "lark_login")], optional=not need_fs)
+    for p in CFG["projects"]:
+        ok = os.path.isdir(os.path.join(p["dir"], ".git"))
+        add("dir:" + p["short"], f"项目 {p['short']}", ok, p["dir"] if ok else f"{p['dir']} 不存在或不是 git 仓库",
+            [("克隆", "clone:" + p["short"])])
+    return out
+
+
+def detect_accounts():
+    """Fill the settings form from whatever the CLIs are logged in as."""
+    jobs = {
+        "gitlab": io.submit(lambda: json.loads(gl_text("user", 20))["username"]),
+        "github": io.submit(lambda: ghj(["api", "user"], timeout=20)["login"]),
+        "feishu": io.submit(lark_status),
+    }
+    out, errs = {}, []
+    for k, f in jobs.items():
+        try:
+            v = f.result()
+            if k == "feishu":
+                ok, user = v
+                if user.get("openId"):
+                    out.update(feishu_open_id=user["openId"], feishu_name=user.get("userName", ""))
+                else:
+                    errs.append("飞书没登录")
+            else:
+                out[f"{k}_user"] = v
+        except Exception as e:
+            errs.append(f"{k}: {str(e)[:120]}")
+    return {"found": out, "errors": errs}
+
+
+def run_in_terminal(key):
+    cmd = fix_commands().get(key)
+    if not cmd:
+        raise KeyError("没有这个命令")
+    script = cmd.replace("\\", "\\\\").replace('"', '\\"')
+    code, out, err = sh(["osascript", "-e", 'tell application "Terminal" to activate',
+                         "-e", f'tell application "Terminal" to do script "{script}"'], timeout=20)
+    if code != 0:
+        raise RuntimeError(err.strip()[:200] or "打不开终端")
+    return cmd
+
+
+def config_form():
+    c = CFG
+    return {**{k: c[k] for k in ("refresh_seconds", "gitlab_host", "gitlab_user", "github_user", "feishu_open_id",
+                                 "feishu_name", "feishu_chats", "feishu_hours", "default_dir", "t3_provider")},
+            "gitlab_aliases": ", ".join(c["gitlab_aliases"]),
+            "gitlab_migrate_from": ", ".join(c["gitlab_migrate_from"]),
+            "model_simple": MODELS["simple"], "model_hard": MODELS["hard"],
+            "projects": [{"forge": "github" if p.get("github") else "gitlab", "repo": p.get("github") or p.get("path"),
+                          "dir": p["dir"], "short": p["short"], "review_all": bool(p.get("review_all"))}
+                         for p in c["projects"]],
+            "path": CONFIG_PATH}
 
 
 # ---------------------------------------------------------------- refresh loop
@@ -719,10 +1472,11 @@ def refresh():
         threads_by_id = {}
         notices = []
         g = pool.submit(gitlab_items, errors, notices)
+        h = pool.submit(github_items, errors)
         f = pool.submit(feishu_items, errors)
         s = pool.submit(sessions, errors, threads_by_id)
         items = []
-        for fut in (g, f):
+        for fut in (g, h, f):
             try:
                 items += fut.result()
             except Exception as e:
@@ -734,6 +1488,7 @@ def refresh():
             errors.append(str(e))
         attach_launches(items, threads_by_id)
         mark_dismissed(items)
+        mark_issue_states(items)
         with lock:
             stamp = datetime.now().strftime("%H:%M")
             for n in notices:
@@ -751,8 +1506,11 @@ def loop():
             refresh()
         except Exception:
             traceback.print_exc()
-        time.sleep(CFG.get("refresh_seconds", 90))
+        wake.wait(max(30, int(CFG.get("refresh_seconds") or 180)))
+        wake.clear()
 
+
+apply_config(CFG)
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -779,11 +1537,26 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/dirs":
             return self.send(200, json.dumps([{"dir": p["dir"], "short": p["short"]} for p in CFG["projects"]
                                               if os.path.isdir(p["dir"])], ensure_ascii=False))
+        if self.path == "/api/config":
+            return self.send(200, json.dumps(config_form(), ensure_ascii=False))
+        if self.path == "/api/env":
+            return self.send(200, json.dumps({"checks": env_checks(), "setup": setup_needed()}, ensure_ascii=False))
+        if self.path == "/api/detect":
+            return self.send(200, json.dumps(detect_accounts(), ensure_ascii=False))
         if self.path == "/api/models":
             return self.send(200, json.dumps([{"tier": k, "model": v, "name": MODEL_NAMES.get(v, v)} for k, v in MODELS.items()]))
         if self.path == "/api/state":
             with lock:
-                return self.send(200, json.dumps(state, ensure_ascii=False))
+                live = {**state, "setup": setup_needed(), "refresh_seconds": CFG["refresh_seconds"]}
+                return self.send(200, json.dumps(live, ensure_ascii=False))
+        if self.path.startswith("/api/session?"):
+            tid = (parse_qs(urlparse(self.path).query).get("thread") or [""])[0]
+            if tid not in load_launches():
+                return self.send(404, json.dumps({"error": "不是看板开的会话"}, ensure_ascii=False))
+            try:
+                return self.send(200, json.dumps(session_show(tid, 8), ensure_ascii=False))
+            except Exception as e:
+                return self.send(502, json.dumps({"error": str(e)[:400]}, ensure_ascii=False))
         if self.path.startswith("/api/detail?"):
             item_id = (parse_qs(urlparse(self.path).query).get("id") or [""])[0]
             try:
@@ -802,8 +1575,22 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/refresh":
             threading.Thread(target=refresh, daemon=True).start()
             return self.send(200, "{}")
+        if self.path == "/api/config":
+            try:
+                cfg = clean_config(body)
+            except ValueError as e:
+                return self.send(400, json.dumps({"error": str(e)}, ensure_ascii=False))
+            save_config(cfg)
+            return self.send(200, json.dumps({"setup": setup_needed()}, ensure_ascii=False))
+        if self.path == "/api/env/run":
+            try:
+                return self.send(200, json.dumps({"cmd": run_in_terminal(body.get("key"))}, ensure_ascii=False))
+            except KeyError as e:
+                return self.send(404, json.dumps({"error": e.args[0]}, ensure_ascii=False))
+            except Exception as e:
+                return self.send(500, json.dumps({"error": str(e)}, ensure_ascii=False))
         if self.path == "/api/launch":
-            dirs = {p["dir"] for p in CFG["projects"]} | {CFG["default_dir"]}
+            dirs = {p["dir"] for p in CFG["projects"]} | {default_dir()}
             if body.get("dir") not in dirs:
                 return self.send(400, json.dumps({"error": "unknown project folder"}))
             if body.get("model") not in (None, *MODELS.values()):
@@ -815,6 +1602,20 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, json.dumps({"thread": tid}))
             except Exception as e:
                 return self.send(500, json.dumps({"error": str(e)}, ensure_ascii=False))
+        if self.path in ("/api/session/seen", "/api/session/send"):
+            try:
+                if self.path.endswith("seen"):
+                    mark_seen(body.get("thread"))
+                else:
+                    text = (body.get("message") or "").strip()
+                    if not text:
+                        return self.send(400, json.dumps({"error": "消息是空的"}, ensure_ascii=False))
+                    session_send(body.get("thread"), text)
+                return self.send(200, "{}")
+            except KeyError as e:
+                return self.send(404, json.dumps({"error": e.args[0]}, ensure_ascii=False))
+            except Exception as e:
+                return self.send(500, json.dumps({"error": str(e)[:400]}, ensure_ascii=False))
         if self.path == "/api/dismiss":
             with lock:
                 it = next((x for x in state["items"] if x["id"] == body.get("id")), None)
@@ -823,6 +1624,13 @@ class H(BaseHTTPRequestHandler):
             if it["kind"] != "feishu":
                 return self.send(400, json.dumps({"error": "只有飞书消息能点知道了"}, ensure_ascii=False))
             set_dismissed(it["id"], it.get("updated"), bool(body.get("undo")))
+            return self.send(200, "{}")
+        if self.path == "/api/issue-status":
+            with lock:
+                it = next((x for x in state["items"] if x["id"] == body.get("id")), None)
+            if not it or it["kind"] != "issue":
+                return self.send(404, json.dumps({"error": "看板里没有这个 issue"}, ensure_ascii=False))
+            set_issue_state(it["id"], body.get("state"))
             return self.send(200, "{}")
         if self.path == "/api/open-t3":
             sh(["open", "-a", "T3 Code (Beta)"])

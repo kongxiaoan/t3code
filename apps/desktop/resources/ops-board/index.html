@@ -225,6 +225,33 @@
         background: var(--todo-bg);
         color: var(--todo);
       }
+      .itabs {
+        display: flex;
+        gap: 4px;
+        margin: 0 0 8px;
+        flex-wrap: wrap;
+      }
+      .itabs button {
+        padding: 1px 8px;
+        font-size: 12px;
+        border-radius: 999px;
+      }
+      .itabs button .n {
+        color: var(--faint);
+        margin-left: 3px;
+      }
+      .itabs button.on .n {
+        color: inherit;
+      }
+      select.istate {
+        font-size: 12px;
+        padding: 1px 4px;
+        margin-left: auto;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: var(--panel);
+        color: var(--sub);
+      }
       .excerpt {
         margin-top: 6px;
         padding: 6px 8px;
@@ -278,6 +305,55 @@
         color: var(--warn);
         font-size: 12px;
         white-space: pre-wrap;
+      }
+      .result {
+        margin-top: 6px;
+        padding: 6px 8px;
+        border-radius: 6px;
+        background: var(--muted-bg);
+        color: var(--sub);
+        font-size: 12px;
+        white-space: pre-wrap;
+        max-height: 78px;
+        overflow: hidden;
+      }
+      .result.unread {
+        background: var(--todo-bg);
+        color: var(--text);
+      }
+      .result .new {
+        display: inline-block;
+        margin-right: 6px;
+        padding: 0 6px;
+        border-radius: 999px;
+        background: var(--todo);
+        color: var(--panel);
+        font-size: 11px;
+      }
+      .filters button.unread:not(.on) {
+        border-color: var(--todo);
+        color: var(--todo);
+      }
+      .reply-box {
+        padding: 8px 10px;
+        border-radius: 6px;
+        background: var(--bg);
+        border: 1px solid var(--line);
+        font-size: 12px;
+        white-space: pre-wrap;
+        word-break: break-word;
+        max-height: 380px;
+        overflow: auto;
+      }
+      .followup {
+        margin: 8px 0 4px;
+      }
+      .followup textarea {
+        min-height: 56px;
+      }
+      .followup .row {
+        justify-content: flex-start;
+        margin-top: 6px;
       }
       .notices {
         margin: 8px 16px 0;
@@ -546,6 +622,141 @@
           grid-auto-columns: auto;
         }
       }
+      #cfg {
+        width: min(880px, calc(100vw - 32px));
+        max-height: calc(100vh - 48px);
+        padding: 0;
+      }
+      #cfg .dhead {
+        padding: 12px 16px;
+        border-bottom: 1px solid var(--line);
+      }
+      #cfg .dhead .top {
+        display: flex;
+        gap: 8px;
+        align-items: baseline;
+      }
+      #cfg .dhead .age {
+        color: var(--faint);
+        font-size: 12px;
+      }
+      #cfg .dhead .age:last-child {
+        margin-left: auto;
+      }
+      #cfg .dbody {
+        padding: 4px 16px 12px;
+        overflow: auto;
+        max-height: calc(100vh - 170px);
+      }
+      #cfg .dfoot {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        padding: 10px 16px;
+        border-top: 1px solid var(--line);
+      }
+      #cfg h4 {
+        margin: 16px 0 6px;
+        font-size: 13px;
+      }
+      #cfg .help {
+        color: var(--faint);
+        font-size: 12px;
+        margin: 0 0 6px;
+      }
+      #cfg .grid {
+        display: grid;
+        grid-template-columns: 150px 1fr;
+        gap: 6px 10px;
+        align-items: center;
+        font-size: 12px;
+      }
+      #cfg .grid > label {
+        color: var(--sub);
+      }
+      #cfg input,
+      #cfg select {
+        font: inherit;
+        font-size: 12px;
+        color: var(--text);
+        background: var(--bg);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 4px 6px;
+        min-width: 0;
+      }
+      #cfg .grid input {
+        width: 100%;
+      }
+      #cfg .inline {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+      #cfg .inline input[type="number"] {
+        width: 80px;
+      }
+      #cfg table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+      }
+      #cfg th {
+        text-align: left;
+        font-weight: 500;
+        color: var(--faint);
+        padding: 2px 4px;
+      }
+      #cfg td {
+        padding: 2px 4px;
+      }
+      #cfg td input:not([type="checkbox"]) {
+        width: 100%;
+      }
+      #cfg .env {
+        display: grid;
+        grid-template-columns: 18px 150px 1fr auto;
+        gap: 4px 8px;
+        align-items: center;
+        font-size: 12px;
+        padding: 4px 0;
+        border-bottom: 1px solid var(--line);
+      }
+      #cfg .env .d {
+        color: var(--sub);
+        overflow-wrap: anywhere;
+      }
+      #cfg .env .ok {
+        color: var(--ok);
+      }
+      #cfg .env .bad {
+        color: var(--bad);
+      }
+      #cfg .env .opt {
+        color: var(--faint);
+      }
+      .cfgmsg {
+        margin-right: auto;
+        font-size: 12px;
+        color: var(--sub);
+      }
+      .cfgmsg.err {
+        color: var(--bad);
+      }
+      .setup {
+        margin: 8px 16px 0;
+        padding: 8px 12px;
+        border-radius: 8px;
+        background: var(--warn-bg);
+        color: var(--warn);
+        font-size: 12px;
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+      .setup button {
+        margin-left: auto;
+      }
     </style>
   </head>
   <body>
@@ -557,10 +768,12 @@
       <button id="dismissed" hidden title="显示点过「知道了」的卡片"></button>
       <span id="updated" style="color: var(--faint); font-size: 12px"></span>
       <button id="refresh">刷新</button>
+      <button id="settings">设置</button>
       <button id="openT3">打开 T3</button>
     </header>
     <div id="errors"></div>
     <div id="notices"></div>
+    <div id="setup"></div>
     <main class="board" id="board"></main>
 
     <dialog id="dlg">
@@ -585,6 +798,20 @@
       <div class="dbody" id="detBody"></div>
       <div class="dfoot" id="detFoot"></div>
     </dialog>
+    <dialog id="cfg">
+      <div class="dhead">
+        <div class="top">
+          <b>看板设置</b><span class="age" id="cfgPath"></span
+          ><span class="age"><button data-cfgclose>关闭</button></span>
+        </div>
+      </div>
+      <div class="dbody" id="cfgBody"></div>
+      <div class="dfoot">
+        <span id="cfgMsg" class="cfgmsg"></span>
+        <button data-cfgclose>取消</button>
+        <button class="primary" id="cfgSave">保存</button>
+      </div>
+    </dialog>
     <div id="toast"></div>
 
     <script>
@@ -597,7 +824,7 @@
         { key: "issue", name: "我的 Issue" },
         { key: "feishu", name: "飞书动态", hint: "最近活跃，无需回复" },
         { key: "draft", name: "草稿" },
-        { key: "other", name: "其他 MR", hint: "没请我审" },
+        { key: "other", name: "其他 MR / PR", hint: "没请我审" },
         { key: "sessions", name: "T3 会话", hint: "运行中 · 等回答 · 看板开的" },
       ];
       let data = { items: [], sessions: [] },
@@ -606,9 +833,11 @@
         pending = null,
         justLaunched = {},
         models = [],
-        showDismissed = false;
+        showDismissed = false,
+        issueTab = "all";
       try {
         filter = localStorage.getItem("board.filter") || "all";
+        issueTab = localStorage.getItem("board.issueTab") || "all";
       } catch {}
 
       const $ = (s) => document.querySelector(s);
@@ -659,6 +888,37 @@
         return `<div class="launch ${esc(l.status)}"><span class="dot ${esc(l.status)}"></span><span>已开「${esc(l.label)}」会话${l.model ? ` · ${esc(l.model)}` : ""} · ${esc(STATUS[l.status] || l.status)}</span><span class="when">${launchAge(l)}</span></div>`;
       }
 
+      const ISTATE = { doing: "进行中", blocked: "阻塞", todo: "待处理" };
+      const ISTATE_CHIP = { doing: "ok", blocked: "bad", todo: "todo" };
+      // Hand-set or label status first; otherwise a live board session means it's being worked on.
+      const istate = (it) => it.istate || (launchActive(it.launch) ? "doing" : "todo");
+      function istateTip(it) {
+        if (it.istate_manual) return "在看板上手动标的";
+        if (it.istate) return "按标签判断";
+        return launchActive(it.launch) ? "看板开的会话还在跑" : "没有进行中或阻塞的标签";
+      }
+      function istateSelect(it) {
+        if (it.kind !== "issue") return "";
+        const cur = it.istate_manual ? it.istate : "";
+        const opts = [
+          ["", "状态：自动"],
+          ...Object.entries(ISTATE).map(([k, v]) => [k, "标为" + v]),
+        ];
+        return `<select class="istate" data-istate="${esc(it.id)}" title="只记在本机看板上，不改 GitLab / GitHub">${opts.map(([k, v]) => `<option value="${k}"${k === cur ? " selected" : ""}>${v}</option>`).join("")}</select>`;
+      }
+
+      const BUSY = ["starting", "running"];
+      const plain = (t) =>
+        String(t || "")
+          .replace(/[*#`>_|]+/g, "")
+          .replace(/\n\s*\n+/g, "\n")
+          .trim();
+      function resultSnippet(it) {
+        const l = it.launch;
+        if (!l?.reply || BUSY.includes(l.status)) return "";
+        return `<div class="result ${l.unread ? "unread" : ""}">${l.unread ? `<span class="new">新结果</span>` : ""}${esc(plain(l.reply).slice(0, 260))}</div>`;
+      }
+
       const dismissButton = (it) =>
         it.kind !== "feishu"
           ? ""
@@ -676,14 +936,22 @@
             )
             .join("") +
           `<button data-id="${esc(it.id)}" data-a="custom">自定义…</button>` +
-          dismissButton(it);
+          dismissButton(it) +
+          istateSelect(it);
+        const chips = [
+          ...(it.kind === "issue"
+            ? [{ t: ISTATE[istate(it)], c: ISTATE_CHIP[istate(it)], tip: istateTip(it) }]
+            : []),
+          ...(it.chips || []),
+        ];
         return `<div class="card ${hot ? "hot" : ""} ${it.dismissed ? "dismissed" : ""}" data-card="${esc(it.id)}" title="点开看详情">
     <div class="top"><span class="proj">${esc(it.project)}</span><span>${esc(it.ref)}</span><span>${esc(it.author)}</span><span class="age">${age(it.updated)}</span></div>
     <div class="title">${it.url ? `<a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a>` : esc(it.title)}</div>
     <div class="reason">${esc(it.reason)}</div>
-    ${it.chips?.length ? `<div class="chips">${it.chips.map((c) => `<span class="chip ${esc(c.c)}">${esc(c.t)}</span>`).join("")}</div>` : ""}
+    ${chips.length ? `<div class="chips">${chips.map((c) => `<span class="chip ${esc(c.c)}"${c.tip ? ` title="${esc(c.tip)}"` : ""}>${esc(c.t)}</span>`).join("")}</div>` : ""}
     ${it.excerpt ? `<div class="excerpt">${esc(it.excerpt)}</div>` : ""}
     ${launchBadge(it)}
+    ${resultSnippet(it)}
     <div class="acts">${acts}</div>
   </div>`;
       }
@@ -704,7 +972,12 @@
         const items = data.items.filter(
           (it) =>
             (showDismissed ? it.dismissed : !it.dismissed) &&
-            (filter === "all" || (filter === "gitlab" ? it.kind !== "feishu" : it.kind === filter)),
+            (filter === "all" ||
+              (filter === "unread"
+                ? it.launch?.unread
+                : filter === "gitlab"
+                  ? it.kind !== "feishu"
+                  : it.kind === filter)),
         );
         const by = Object.fromEntries(COLS.map((c) => [c.key, []]));
         for (const it of items) (by[it.col] || by.wait).push(it);
@@ -719,9 +992,22 @@
               (k === "issue" ? prio(a) - prio(b) : 0) ||
               new Date(b.updated || 0) - new Date(a.updated || 0),
           );
+        const issueCount = { all: by.issue.length };
+        for (const it of by.issue) issueCount[istate(it)] = (issueCount[istate(it)] || 0) + 1;
         $("#board").innerHTML = COLS.map((c) => {
-          const list = c.key === "sessions" ? data.sessions : by[c.key];
-          if (showDismissed && (c.key === "sessions" || !list.length)) return "";
+          let list = c.key === "sessions" ? data.sessions : by[c.key];
+          let tabs = "";
+          if (c.key === "issue" && by.issue.length) {
+            if (issueTab !== "all") list = list.filter((it) => istate(it) === issueTab);
+            tabs = `<div class="itabs">${[["all", "全部"], ...Object.entries(ISTATE)]
+              .map(
+                ([k, t]) =>
+                  `<button class="${issueTab === k ? "on" : ""}" data-itab="${k}">${t}<span class="n">${issueCount[k] || 0}</span></button>`,
+              )
+              .join("")}</div>`;
+          }
+          if ((showDismissed || filter === "unread") && (c.key === "sessions" || !list.length))
+            return "";
           if (
             c.key !== "sessions" &&
             c.key !== "act" &&
@@ -732,7 +1018,8 @@
           const body = list.length
             ? list.map(c.key === "sessions" ? sessCard : card).join("")
             : `<div class="empty">${c.key === "act" ? "没有要你处理的 🎉" : "空"}</div>`;
-          return `<section class="col"><h2>${esc(c.name)} <span class="n">${list.length}</span>${c.hint ? `<span class="hint">${esc(c.hint)}</span>` : ""}</h2>${body}</section>`;
+          const count = c.key === "issue" ? by.issue.length : list.length;
+          return `<section class="col"><h2>${esc(c.name)} <span class="n">${count}</span>${c.hint ? `<span class="hint">${esc(c.hint)}</span>` : ""}</h2>${tabs}${body}</section>`;
         }).join("");
         const n = (k) => data.items.filter((i) => i.col === k && !i.dismissed).length;
         $("#stats").innerHTML =
@@ -740,8 +1027,17 @@
         $("#updated").textContent = data.refreshing
           ? "刷新中…"
           : data.updated
-            ? "更新于 " + new Date(data.updated).toLocaleTimeString()
+            ? "更新于 " +
+              new Date(data.updated).toLocaleTimeString() +
+              (data.refresh_seconds ? ` · 每 ${fmtInterval(data.refresh_seconds)}自动刷新` : "")
             : "首次加载中…";
+        $("#setup").innerHTML = data.setup?.length
+          ? `<div class="setup">看板还没设置好：${esc(data.setup.join("；"))}<button data-opencfg>去设置</button></div>`
+          : "";
+        if (data.setup?.length && !data.items.length && !setupShown) {
+          setupShown = true;
+          openSettings();
+        }
         $("#errors").innerHTML = data.errors?.length
           ? `<div class="errors">部分数据没取到：\n${esc(data.errors.join("\n"))}</div>`
           : "";
@@ -749,14 +1045,17 @@
         $("#notices").innerHTML = notices.length
           ? `<details class="notices"><summary>已自动从旧账号转到当前账号：${notices.length} 项（最近 ${esc(notices[0].at)}）</summary>${notices.map((n) => `<div>${esc(n.at)} ${esc(n.t)}</div>`).join("")}</details>`
           : "";
+        const unread = data.items.filter((i) => i.launch?.unread && !i.dismissed).length;
         $("#filters").innerHTML = [
+          ...(unread || filter === "unread" ? [["unread", `待看结果 ${unread}`, "unread"]] : []),
           ["all", "全部"],
-          ["mr", "MR"],
+          ["mr", "MR / PR"],
           ["issue", "Issue"],
           ["feishu", "飞书"],
         ]
           .map(
-            ([k, t]) => `<button class="${filter === k ? "on" : ""}" data-f="${k}">${t}</button>`,
+            ([k, t, cls]) =>
+              `<button class="${filter === k ? "on" : ""} ${cls || ""}" data-f="${k}">${t}</button>`,
           )
           .join("");
         document.title = (n("act") ? `(${n("act")}) ` : "") + "工作看板";
@@ -790,7 +1089,26 @@
           } catch {}
           return render();
         }
+        const itab = e.target.closest("[data-itab]");
+        if (itab) {
+          issueTab = itab.dataset.itab;
+          try {
+            localStorage.setItem("board.issueTab", issueTab);
+          } catch {}
+          return render();
+        }
+        if (e.target.closest("select")) return;
         if (e.target.closest("[data-detclose]")) return $("#det").close();
+        if (e.target.closest("[data-sendthread]")) return sendToSession();
+        if (e.target.closest("[data-openthread]")) {
+          const it = data.items.find((x) => x.id === detail.id);
+          return openThread(detail.session?.link || it?.launch?.link);
+        }
+        const q = e.target.closest("[data-quick]");
+        if (q) {
+          $("#detMsg").value = q.dataset.quick;
+          return $("#detMsg").focus();
+        }
         const dz = e.target.closest("[data-dismiss], [data-undismiss]");
         if (dz)
           return setDismissed(dz.dataset.dismiss || dz.dataset.undismiss, !!dz.dataset.undismiss);
@@ -811,6 +1129,21 @@
         if (e.target.closest("a, dialog")) return;
         const c = e.target.closest("[data-card]");
         if (c) openDetail(c.dataset.card);
+      });
+
+      document.addEventListener("change", async (e) => {
+        const sel = e.target.closest("select[data-istate]");
+        if (!sel) return;
+        const it = data.items.find((x) => x.id === sel.dataset.istate);
+        if (!it) return toast("这一项已经刷新掉了");
+        try {
+          await post("/api/issue-status", { id: it.id, state: sel.value || null });
+          await load();
+          toast(sel.value ? `已标为${ISTATE[sel.value]}` : "已改回自动判断");
+        } catch (err) {
+          toast("没改成：" + err.message);
+          render();
+        }
       });
 
       async function setDismissed(id, undo) {
@@ -899,14 +1232,45 @@
         const passed = ci.jobs.filter((j) => j.status === "success").length;
         return `<h4>CI · <a href="${esc(ci.url)}" target="_blank" rel="noopener">${esc(ci.status)}</a> <span style="font-weight:400;color:var(--faint)">${passed}/${ci.jobs.length} 个 job 通过</span></h4>${jobs}`;
       }
+      function sessionHtml(it) {
+        const l = it.launch;
+        if (!l) return "";
+        const s = detail.session;
+        const status = s?.status || l.status;
+        let inner;
+        if (detail.sessionErr)
+          inner = `<div class="errors" style="margin:0">会话结果没取到：${esc(detail.sessionErr)}</div>`;
+        else if (!s) inner = `<div class="empty">正在读取会话结果…</div>`;
+        else {
+          const lastReply = s.messages.map((m) => m.role).lastIndexOf("assistant");
+          const earlier = s.messages.filter((_, i) => i !== lastReply);
+          inner =
+            (s.pending
+              ? `<ul class="problems"><li class="warn">它在等你回答 ${s.pending} 个问题，在下面回复它</li></ul>`
+              : "") +
+            (s.prs?.length
+              ? `<div class="note">${s.prs.map((p) => `<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.title || p.url)}</a> <span class="chip">${esc(p.state || "")}</span>`).join("<br>")}</div>`
+              : "") +
+            (s.reply
+              ? `<div class="reply-box">${esc(s.reply)}</div>`
+              : `<div class="empty">${BUSY.includes(status) ? "还在跑，跑完结果会出现在这里" : "它没有回复"}</div>`) +
+            (earlier.length
+              ? `<details><summary>之前的对话 ${earlier.length} 条</summary>${earlier.map((m) => `<div class="note"><div class="who">${m.role === "user" ? "我" : "它"}</div><div class="body">${esc(m.text)}</div></div>`).join("")}</details>`
+              : "");
+        }
+        return `<h4>会话结果 · 「${esc(l.label)}」${l.model ? " · " + esc(l.model) : ""} · ${esc(STATUS[status] || status)} · ${launchAge(l)}开的</h4>${inner}
+          <div class="followup"><textarea id="detMsg" placeholder="接着跟这个会话说，比如：可以，按你说的合并（⌘↩ 发送）"></textarea>
+          <div class="row"><button data-quick="按你的建议继续做。">按建议继续</button><button data-quick="先停下，不要再做改动，等我确认。">先停下</button><span style="flex:1"></span><button data-openthread>在 T3 里打开</button><button class="primary" data-sendthread>发给这个会话</button></div></div>`;
+      }
       function renderDetail(it, d, err) {
+        const draft = $("#detMsg")?.value || "";
         $("#detHead").innerHTML =
           `<div class="top"><span class="proj">${esc(it.project)}</span><span>${esc(it.ref)}</span><span>${esc(it.author)}</span><span class="age"><button data-detreload>重新获取</button> <button data-detclose>关闭</button></span></div>
           <div class="title">${it.url ? `<a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a>` : esc(it.title)}</div>
           <div class="reason">看板判断：${esc(it.reason)}</div>${launchBadge(it)}`;
         let body;
         if (err) body = `<div class="errors" style="margin:0">详情没取到：${esc(err)}</div>`;
-        else if (!d) body = `<div class="empty">正在从 GitLab 取详情…</div>`;
+        else if (!d) body = `<div class="empty">正在取详情…</div>`;
         else {
           const probs = d.problems.length
             ? `<ul class="problems">${d.problems.map((p) => `<li class="${esc(p.c)}">${esc(p.t)}</li>`).join("")}</ul>`
@@ -925,7 +1289,7 @@
                   .join("")
               : "") +
             (d.mrs?.length
-              ? `<h4>关联 MR</h4>` +
+              ? `<h4>关联 MR / PR</h4>` +
                 d.mrs
                   .map(
                     (m) =>
@@ -941,7 +1305,8 @@
               ? `<details><summary>描述</summary><div class="note"><div class="body">${esc(d.description)}</div></div></details>`
               : "");
         }
-        $("#detBody").innerHTML = body;
+        $("#detBody").innerHTML = sessionHtml(it) + (it.launch ? "<h4>当前情况</h4>" : "") + body;
+        if ($("#detMsg")) $("#detMsg").value = draft;
         $("#detFoot").innerHTML =
           `<span style="color:var(--faint);font-size:12px;margin-right:auto">处理：开 T3 会话，问题清单会带进消息</span>` +
           (it.actions || [])
@@ -951,15 +1316,17 @@
             )
             .join("") +
           `<button data-id="${esc(it.id)}" data-a="custom">自定义…</button>` +
-          dismissButton(it);
+          dismissButton(it) +
+          istateSelect(it);
       }
       async function openDetail(id) {
         const it = data.items.find((x) => x.id === id);
         if (!it) return;
         const seq = ++detail.seq;
-        detail = { id, data: null, seq };
+        detail = { id, data: null, err: null, session: null, sessionErr: null, seq };
         renderDetail(it, null);
         if (!$("#det").open) $("#det").showModal();
+        if (it.launch) loadSession(it, seq);
         try {
           const r = await fetch("/api/detail?id=" + encodeURIComponent(id));
           const j = await r.json();
@@ -968,9 +1335,73 @@
           detail.data = j;
           renderDetail(it, j);
         } catch (e) {
-          if (seq === detail.seq) renderDetail(it, null, e.message);
+          if (seq !== detail.seq) return;
+          detail.err = e.message;
+          renderDetail(it, null, e.message);
         }
       }
+      async function loadSession(it, seq) {
+        const thread = it.launch.thread;
+        try {
+          const r = await fetch("/api/session?thread=" + encodeURIComponent(thread));
+          const j = await r.json();
+          if (seq !== detail.seq) return;
+          if (!r.ok) throw new Error(j.error || r.statusText);
+          detail.session = j;
+          if (!BUSY.includes(j.status) && it.launch.unread) {
+            it.launch.unread = false;
+            render();
+            post("/api/session/seen", { thread }).catch(() => {});
+          }
+        } catch (e) {
+          if (seq !== detail.seq) return;
+          detail.sessionErr = e.message;
+        }
+        renderDetail(it, detail.data, detail.err);
+      }
+      async function sendToSession() {
+        const it = data.items.find((x) => x.id === detail.id);
+        const text = $("#detMsg")?.value.trim();
+        if (!it?.launch || !text) return toast("先写点什么");
+        const btn = $("[data-sendthread]");
+        btn.disabled = true;
+        try {
+          await post("/api/session/send", { thread: it.launch.thread, message: text });
+          $("#detMsg").value = "";
+          it.launch.status = "running";
+          if (detail.session) detail.session.status = "running";
+          render();
+          renderDetail(it, detail.data, detail.err);
+          toast("已发给会话，它跑完后结果会回到这张卡片上");
+        } catch (e) {
+          toast("没发出去：" + e.message, 6000);
+        } finally {
+          btn.disabled = false;
+        }
+      }
+      function openThread(link) {
+        if (!link) return toast("还没拿到这个会话的链接，等下一次刷新");
+        const [, environmentId, threadId] = new URL(link).pathname
+          .split("/")
+          .filter(Boolean)
+          .map(decodeURIComponent);
+        if (window.top === window.self) return window.open(link, "_blank", "noopener");
+        // The T3 page hosting this iframe navigates for us; older builds don't answer, so fall back to the web link.
+        let acked = false;
+        const onAck = (e) => {
+          if (e.data?.type === "ops-board:open-thread:ack") acked = true;
+        };
+        window.addEventListener("message", onAck);
+        window.parent.postMessage({ type: "ops-board:open-thread", environmentId, threadId }, "*");
+        setTimeout(() => {
+          window.removeEventListener("message", onAck);
+          if (!acked) window.open(link, "_blank", "noopener");
+        }, 600);
+      }
+      document.addEventListener("keydown", (e) => {
+        if (e.target.id === "detMsg" && e.key === "Enter" && (e.metaKey || e.ctrlKey))
+          sendToSession();
+      });
       $("#dlgCancel").onclick = () => $("#dlg").close();
       $("#dlgGo").onclick = async () => {
         const btn = $("#dlgGo");
@@ -1017,6 +1448,187 @@
         setTimeout(load, 12000);
       };
       $("#openT3").onclick = () => post("/api/open-t3");
+
+      // ---------------------------------------------------------------- settings
+      let setupShown = false,
+        cfgForm = null,
+        cfgEnv = null;
+      function fmtInterval(sec) {
+        return sec % 60 ? `${sec} 秒` : `${sec / 60} 分钟`;
+      }
+      const F = (k, label, help, attrs = "") =>
+        `<label for="cf_${k}">${label}</label><div class="inline"><input id="cf_${k}" data-k="${k}" value="${esc(cfgForm[k] ?? "")}" ${attrs}>${help ? `<span class="help" style="margin:0;white-space:nowrap">${help}</span>` : ""}</div>`;
+      function projectRow(p, i) {
+        return `<tr data-proj="${i}">
+          <td><select data-pk="forge"><option value="gitlab" ${p.forge !== "github" ? "selected" : ""}>GitLab</option><option value="github" ${p.forge === "github" ? "selected" : ""}>GitHub</option></select></td>
+          <td><input data-pk="repo" value="${esc(p.repo || "")}" placeholder="group/project"></td>
+          <td><input data-pk="dir" value="${esc(p.dir || "")}" placeholder="/Users/你/work/project"></td>
+          <td><input data-pk="short" value="${esc(p.short || "")}" placeholder="简称" style="width:80px"></td>
+          <td style="text-align:center"><input type="checkbox" data-pk="review_all" ${p.review_all ? "checked" : ""}></td>
+          <td><button data-delproj="${i}">删除</button></td></tr>`;
+      }
+      function envHtml() {
+        if (!cfgEnv) return `<div class="help">正在检查…</div>`;
+        return cfgEnv.checks
+          .map(
+            (c) =>
+              `<div class="env"><span class="${c.ok ? "ok" : c.optional ? "opt" : "bad"}">${c.ok ? "✓" : c.optional ? "–" : "✗"}</span><b>${esc(c.name)}</b><span class="d">${esc(c.detail)}${!c.ok && c.optional ? "（可选）" : ""}</span><span>${c.ok ? "" : c.fixes.map((f) => `<button data-envrun="${esc(f.cmd)}">${esc(f.label)}</button>`).join(" ")}</span></div>`,
+          )
+          .join("");
+      }
+      function renderSettings() {
+        const c = cfgForm;
+        const dirOpts = c.projects
+          .filter((p) => p.dir)
+          .map((p) => `<option ${p.dir === c.default_dir ? "selected" : ""}>${esc(p.dir)}</option>`)
+          .join("");
+        $("#cfgPath").textContent = c.path;
+        $("#cfgBody").innerHTML = `
+          <h4>环境检查 <button data-envcheck>重新检查</button></h4>
+          <p class="help">缺什么就点后面的按钮，会打开终端执行对应命令（安装、登录或克隆），弄完回来点「重新检查」。</p>
+          <div id="cfgEnv">${envHtml()}</div>
+
+          <h4>账号 <button data-detect>自动识别</button></h4>
+          <p class="help">点「自动识别」会读 glab、gh、lark-cli 当前登录的账号填进来。</p>
+          <div class="grid">
+            ${F("gitlab_host", "GitLab 地址")}
+            ${F("gitlab_user", "GitLab 用户名")}
+            ${F("gitlab_aliases", "GitLab 其他账号", "逗号分隔，也算我")}
+            ${F("gitlab_migrate_from", "旧账号自动转给我", "逗号分隔；会改 GitLab 上的指派，没有旧账号就留空")}
+            ${F("github_user", "GitHub 账号", "留空用 gh 登录的账号")}
+            ${F("feishu_open_id", "飞书 open_id", "留空不看飞书")}
+            ${F("feishu_name", "飞书名字", "群里 @ 我时用")}
+          </div>
+
+          <h4>项目</h4>
+          <p class="help">要看的仓库和它在本机的目录。「全部审查」：没请我审的 MR / PR 也放进待我处理。</p>
+          <table><thead><tr><th style="width:90px">平台</th><th>仓库</th><th>本地目录</th><th>简称</th><th>全部审查</th><th></th></tr></thead>
+          <tbody>${c.projects.map(projectRow).join("")}</tbody></table>
+          <div style="margin-top:6px"><button data-addproj>添加项目</button></div>
+
+          <h4>刷新和其他</h4>
+          <div class="grid">
+            <label for="cf_refresh_min">自动刷新间隔</label><div class="inline"><input id="cf_refresh_min" type="number" min="1" max="60" step="1" value="${Math.max(1, Math.round(c.refresh_seconds / 60))}"><span class="help" style="margin:0">分钟（页面每 15 秒取一次结果）</span></div>
+            <label for="cf_default_dir">默认目录</label><div><select id="cf_default_dir"><option value="">第一个项目</option>${dirOpts}</select> <span class="help">飞书消息开会话时用</span></div>
+            <label for="cf_feishu_chats">飞书看几个会话</label><div class="inline"><input id="cf_feishu_chats" data-k="feishu_chats" type="number" min="1" max="50" value="${esc(c.feishu_chats)}"><span class="help" style="margin:0">最近活跃的</span></div>
+            <label for="cf_feishu_hours">飞书看多久</label><div class="inline"><input id="cf_feishu_hours" data-k="feishu_hours" type="number" min="1" max="336" value="${esc(c.feishu_hours)}"><span class="help" style="margin:0">小时内的消息</span></div>
+            ${F("model_simple", "简单任务模型")}
+            ${F("model_hard", "难任务模型")}
+            ${F("t3_provider", "T3 provider", "留空自动识别")}
+          </div>`;
+      }
+      function readSettings() {
+        const c = cfgForm;
+        $("#cfgBody")
+          .querySelectorAll("[data-k]")
+          .forEach((el) => (c[el.dataset.k] = el.value));
+        c.refresh_seconds = Math.round(+$("#cf_refresh_min").value * 60);
+        c.default_dir = $("#cf_default_dir").value;
+        c.projects = [...$("#cfgBody").querySelectorAll("[data-proj]")].map((tr) => {
+          const g = (k) => tr.querySelector(`[data-pk="${k}"]`);
+          return {
+            forge: g("forge").value,
+            repo: g("repo").value.trim(),
+            dir: g("dir").value.trim(),
+            short: g("short").value.trim(),
+            review_all: g("review_all").checked,
+          };
+        });
+        return c;
+      }
+      function cfgMsg(t, err) {
+        $("#cfgMsg").textContent = t;
+        $("#cfgMsg").className = "cfgmsg" + (err ? " err" : "");
+      }
+      async function checkEnv() {
+        cfgEnv = null;
+        if ($("#cfgEnv")) $("#cfgEnv").innerHTML = envHtml();
+        try {
+          cfgEnv = await (await fetch("/api/env")).json();
+        } catch (e) {
+          cfgEnv = { checks: [] };
+          cfgMsg("环境检查失败：" + e.message, true);
+        }
+        if ($("#cfgEnv")) $("#cfgEnv").innerHTML = envHtml();
+      }
+      async function openSettings() {
+        try {
+          cfgForm = await (await fetch("/api/config")).json();
+        } catch (e) {
+          return toast("取不到设置：" + e.message);
+        }
+        cfgMsg("");
+        renderSettings();
+        if (!$("#cfg").open) $("#cfg").showModal();
+        checkEnv();
+      }
+      $("#settings").onclick = openSettings;
+      $("#cfg").addEventListener("click", async (e) => {
+        if (e.target.closest("[data-cfgclose]")) return $("#cfg").close();
+        if (e.target.closest("[data-addproj]")) {
+          readSettings().projects.push({ forge: "github", repo: "", dir: "", short: "" });
+          return renderSettings();
+        }
+        const del = e.target.closest("[data-delproj]");
+        if (del) {
+          readSettings().projects.splice(+del.dataset.delproj, 1);
+          return renderSettings();
+        }
+        if (e.target.closest("[data-envcheck]")) return checkEnv();
+        const run = e.target.closest("[data-envrun]");
+        if (run) {
+          try {
+            const r = await post("/api/env/run", { key: run.dataset.envrun });
+            cfgMsg("已在终端执行：" + r.cmd + "，完成后点「重新检查」");
+          } catch (err) {
+            cfgMsg(err.message, true);
+          }
+          return;
+        }
+        if (e.target.closest("[data-detect]")) {
+          cfgMsg("正在识别…");
+          try {
+            const r = await (await fetch("/api/detect")).json();
+            const c = readSettings();
+            Object.assign(c, r.found);
+            renderSettings();
+            const got = Object.keys(r.found).length;
+            cfgMsg(
+              (got ? `识别到 ${got} 项，检查后点保存。` : "什么都没识别到。") +
+                (r.errors.length ? " 没识别到：" + r.errors.join("；") : ""),
+              !got,
+            );
+          } catch (err) {
+            cfgMsg(err.message, true);
+          }
+        }
+      });
+      $("#cfgSave").onclick = async () => {
+        const c = readSettings();
+        cfgMsg("正在保存…");
+        try {
+          const r = await post("/api/config", c);
+          cfgMsg(
+            r.setup.length ? "已保存，还差：" + r.setup.join("；") : "已保存，正在按新设置刷新",
+          );
+          fetch("/api/dirs")
+            .then((x) => x.json())
+            .then((d) => (dirs = d))
+            .catch(() => {});
+          fetch("/api/models")
+            .then((x) => x.json())
+            .then((m) => (models = m))
+            .catch(() => {});
+          checkEnv();
+          setTimeout(load, 1500);
+          if (!r.setup.length) setTimeout(() => $("#cfg").close(), 900);
+        } catch (err) {
+          cfgMsg(err.message, true);
+        }
+      };
+      document.addEventListener("click", (e) => {
+        if (e.target.closest("[data-opencfg]")) openSettings();
+      });
 
       fetch("/api/dirs")
         .then((r) => r.json())
