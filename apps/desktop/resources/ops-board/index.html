@@ -1302,7 +1302,7 @@
       }
 
       const dismissButton = (it) =>
-        it.kind !== "feishu"
+        it.kind !== "feishu" && it.kind !== "discussion"
           ? ""
           : it.dismissed
             ? `<button class="dismiss" data-undismiss="${esc(it.id)}">恢复</button>`
@@ -1349,7 +1349,7 @@
       const SEV_TIP = {
         1: "priority::p0、严重标签",
         2: "priority::p1，或我的 MR CI 失败 / 冲突 / 被要求修改，或阻塞",
-        3: "priority::p2，或要我回的飞书",
+        3: "priority::p2，或要我回的飞书 / 讨论",
         4: "p3 或没标优先级",
       };
       function itemSev(it) {
@@ -1360,7 +1360,8 @@
         const mine = it.kind === "mr" && it.col !== "other" && it.col !== "draft";
         if (mine && /CI 失败|有冲突|有人要求修改/.test(tags)) s = Math.min(s, 2);
         if (it.kind === "issue" && istate(it) === "blocked") s = Math.min(s, 2);
-        if (it.kind === "feishu" && it.col === "act") s = Math.min(s, 3);
+        if ((it.kind === "feishu" || it.kind === "discussion") && it.col === "act")
+          s = Math.min(s, 3);
         return s;
       }
       const keyOf = (it) => (it.gl ? `${it.gl.path}#${it.gl.iid}` : null);
@@ -1464,7 +1465,7 @@
         { key: "me", name: "要我做的", hint: "按严重程度排", limit: 5 },
         { key: "close", name: "收尾", hint: "会话做完了，确认结果" },
         { key: "moving", name: "在推进", hint: "会话在跑 · 等别人 · 等 CI" },
-        { key: "queue", name: "排队", hint: "还没开始 · 没请我 · 飞书", folded: true },
+        { key: "queue", name: "排队", hint: "还没开始 · 没请我 · 飞书 · 讨论", folded: true },
       ];
       // A result nobody opened for a day was most likely read in T3 directly; it goes to 收尾, not 要我做的.
       const freshResult = (s) => s.unread && Date.now() - new Date(s.updated || 0) < 86400e3;
@@ -1482,7 +1483,9 @@
               ? "Issue"
               : it.kind === "feishu"
                 ? "飞书"
-                : "待办";
+                : it.kind === "discussion"
+                  ? "讨论"
+                  : "待办";
         return `<div class="part" data-card="${esc(it.id)}" title="点开看详情"><span class="chip">${kind}</span><span class="what"><span class="ref">${esc(it.ref)}</span> ${esc(it.reason || "")}</span>${bad.map((c) => `<span class="chip ${esc(c.c)}">${esc(c.t)}</span>`).join("")}</div>`;
       }
       function partSession(s) {
@@ -1690,6 +1693,7 @@
           ["all", "全部"],
           ["mr", "MR / PR"],
           ["issue", "Issue"],
+          ["discussion", "讨论"],
           ["feishu", "飞书"],
         ]
           .map(

@@ -594,6 +594,111 @@ def classify_pr(p, pr, assoc, waiting):
     }
 
 
+DISCUSSIONS_QUERY = """query($owner:String!,$name:String!){repository(owner:$owner,name:$name){
+  hasDiscussionsEnabled
+  discussions(first:50,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{
+    number title url closed isAnswered createdAt updatedAt body author{login} category{name isAnswerable}
+    comments(last:30){totalCount nodes{author{login} createdAt body replies(last:5){nodes{author{login} createdAt body}}}}}}}}"""
+DISCUSSION_QUIET_DAYS = 60
+
+
+def classify_discussion(p, d, me):
+    """A discussion goes to me when it waits on a first answer, asks me, or moved on after I took part."""
+    repo, n = p["github"], d["number"]
+    author = (d.get("author") or {}).get("login", "?")
+    posts = [{"author": author, "at": d["createdAt"], "body": d.get("body") or ""}]
+    for c in d["comments"]["nodes"]:
+        posts.append({"author": (c.get("author") or {}).get("login", "?"), "at": c["createdAt"], "body": c["body"]})
+        posts += [{"author": (r.get("author") or {}).get("login", "?"), "at": r["createdAt"], "body": r["body"]}
+                  for r in (c.get("replies") or {}).get("nodes", [])]
+    posts.sort(key=lambda x: x["at"])
+    last = posts[-1]
+    mine = [x for x in posts if x["author"] == me]
+    mentioned = any(f"@{me}".lower() in x["body"].lower() for x in posts if x["author"] != me
+                    and (not mine or x["at"] > mine[-1]["at"]))
+    count = d["comments"]["totalCount"]
+    qa = d["category"]["isAnswerable"]
+    cat = d["category"]["name"]
+    if last["author"] == me:
+        col, reason = "wait", "我发起的，还没人回" if len(posts) == 1 else "我已回复，等对方"
+    elif mentioned:
+        col, reason = "act", "讨论里有人 @ 我"
+    elif qa and not d["isAnswered"]:
+        col, reason = "act", "问答还没有采纳的答案" if count else "新问题，还没人回答"
+    elif not count and author != me:
+        col, reason = "act", f"新的 {cat} 讨论，还没人回"
+    elif mine:
+        col, reason = "act", f"{last['author']} 回复了我参与的讨论"
+    elif ts(d["updatedAt"]) < time.time() - DISCUSSION_QUIET_DAYS * 86400:
+        return None
+    else:
+        col, reason = "other", "别人在讨论，我没参与"
+    ref, url = f"{repo}#{n}", d["url"]
+    text = re.sub(r"\s+", " ", re.sub(r"^\s*#+\s.*$", "", last["body"], flags=re.M)).strip()
+    excerpt = f"{last['author']}: {text[:240]}" if col == "act" else None
+    reply_rules = ("这是公开仓库：回复跟随讨论的语言，不写竞品、定价、商业策略、内部地址、凭据和个人信息；"
+                   "涉及行为、规格或内核不变量的，按 docs/zh-CN/spec/ 和决策记录的规矩说清楚要走的流程。")
+    return {
+        "id": f"ghdisc:{ref}", "kind": "discussion", "col": col, "project": p["short"], "dir": p["dir"],
+        "ref": f"#{n}", "title": d["title"], "url": url, "author": author, "reason": reason,
+        "chips": [{"t": cat, "c": "muted"}] + ([{"t": f"{count} 条回复", "c": "muted"}] if count else [])
+        + ([{"t": "已采纳答案", "c": "ok"}] if d["isAnswered"] else []),
+        "labels": [], "updated": d["updatedAt"], "excerpt": excerpt,
+        "gl": {"type": "discussion", "forge": "github", "path": repo, "iid": n},
+        "actions": [
+            {"label": "起草回复", "primary": col == "act", **tier("hard", "要判断立场、对照规格"),
+             "prompt": f"读 GitHub 讨论 {ref}（{url}）「{d['title']}」的正文和全部回复，起草一条我的回复给我看。"
+                       f"先用几句话说清楚对方在提什么、讨论到哪了、需要我表什么态，再给出回复草稿。{reply_rules}"
+                       "不要自己发出去，等我确认后再用 gh 发。" + NO_MSG},
+            {"label": "梳理", **SIMPLE,
+             "prompt": f"梳理 GitHub 讨论 {ref}（{url}）「{d['title']}」：在提什么、各方观点、和现有规格或 issue 的关系、"
+                       "还要谁拍板。只汇报不改动，不在讨论里发言。" + NO_MSG},
+        ],
+    }
+
+
+def gh_discussions(p, me, errors):
+    owner, name = p["github"].split("/", 1)
+    data = ghj(["api", "graphql", "-f", f"query={DISCUSSIONS_QUERY}", "-F", f"owner={owner}", "-F", f"name={name}"])
+    repo = data["data"]["repository"]
+    if not repo.get("hasDiscussionsEnabled"):
+        return []
+    out = []
+    for d in repo["discussions"]["nodes"]:
+        if d.get("closed"):
+            continue
+        try:
+            it = classify_discussion(p, d, me)
+        except Exception as e:
+            errors.append(f"{p['github']} 讨论 #{d.get('number')}: {e}")
+            continue
+        if it:
+            out.append(it)
+    return out
+
+
+def gh_discussion_full_detail(repo, n):
+    owner, name = repo.split("/", 1)
+    q = """query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){discussion(number:$n){
+      body category{name} author{login} answer{author{login}} upvoteCount
+      comments(last:30){nodes{author{login} createdAt body replies(last:10){nodes{author{login} createdAt body}}}}}}}"""
+    d = ghj(["api", "graphql", "-f", f"query={q}", "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"n={n}"])
+    d = d["data"]["repository"]["discussion"]
+    recent = []
+    for c in d["comments"]["nodes"]:
+        recent.append({"author": (c.get("author") or {}).get("login", "?"), "at": c["createdAt"], "body": c["body"][:600]})
+        recent += [{"author": (r.get("author") or {}).get("login", "?"), "at": r["createdAt"], "body": "↳ " + r["body"][:600]}
+                   for r in (c.get("replies") or {}).get("nodes", [])]
+    return {
+        "problems": [],
+        "facts": {"分类": d["category"]["name"], "作者": (d.get("author") or {}).get("login", "?"),
+                  "赞同": str(d.get("upvoteCount") or 0),
+                  "答案": ((d.get("answer") or {}).get("author") or {}).get("login", "已采纳") if d.get("answer") else "无"},
+        "recent": sorted(recent, key=lambda x: x["at"], reverse=True)[:10],
+        "description": (d.get("body") or "")[:4000],
+    }
+
+
 def github_items(errors):
     items = []
     if not GITHUB_PROJECTS:
@@ -611,6 +716,7 @@ def github_items(errors):
             wait_f = io.submit(gh_waiting_runs, repo)
             issues_f = io.submit(ghj, ["issue", "list", "-R", repo, "--state", "open", "--assignee", me, "--limit", "100",
                                        "--json", "number,title,url,author,labels,updatedAt"])
+            disc_f = io.submit(gh_discussions, p, me, errors)
             assoc = {x["number"]: x.get("author_association") for x in assoc_f.result()}
             try:
                 waiting = wait_f.result()
@@ -637,6 +743,10 @@ def github_items(errors):
                         {"label": "梳理现状", **SIMPLE, "prompt": f"梳理 GitHub issue {ref}（{url}）「{i['title']}」的现状：做到哪了、关联的 PR、还差什么、要谁定什么。只汇报不改动。" + NO_MSG},
                     ],
                 })
+            try:
+                items += disc_f.result()
+            except Exception as e:
+                errors.append(f"GitHub {repo} 讨论: {e}")
         except Exception as e:
             errors.append(f"GitHub {repo}: {e}")
     return items
@@ -925,7 +1035,7 @@ def item_detail(item_id):
     if not ref:
         return {"problems": [], "facts": {}, "recent": [], "lines": it.get("lines")}
     if ref.get("forge") == "github":
-        fn = gh_pr_full_detail if ref["type"] == "mr" else gh_issue_full_detail
+        fn = {"mr": gh_pr_full_detail, "discussion": gh_discussion_full_detail}.get(ref["type"], gh_issue_full_detail)
         return fn(ref["path"], ref["iid"])
     if ref["type"] == "mr":
         return mr_full_detail(ref["path"], ref["iid"])
@@ -1060,11 +1170,14 @@ def load_dismissed():
         return {}
 
 
+DISMISSABLE = ("feishu", "discussion")
+
+
 def mark_dismissed(items):
-    """A dismissed Feishu card stays hidden until a new message arrives. GitLab cards can't be dismissed."""
+    """A dismissed Feishu or discussion card stays hidden until something new arrives. MR / issue cards can't be dismissed."""
     d = load_dismissed()
     for it in items:
-        it["dismissed"] = it["kind"] == "feishu" and it["id"] in d and d[it["id"]] == it.get("updated")
+        it["dismissed"] = it["kind"] in DISMISSABLE and it["id"] in d and d[it["id"]] == it.get("updated")
 
 
 def set_dismissed(item_id, updated, undo):
@@ -2201,8 +2314,8 @@ class H(BaseHTTPRequestHandler):
                 it = next((x for x in state["items"] if x["id"] == body.get("id")), None)
             if not it:
                 return self.send(404, json.dumps({"error": "看板里没有这一项"}, ensure_ascii=False))
-            if it["kind"] != "feishu":
-                return self.send(400, json.dumps({"error": "只有飞书消息能点知道了"}, ensure_ascii=False))
+            if it["kind"] not in DISMISSABLE:
+                return self.send(400, json.dumps({"error": "只有飞书消息和讨论能点知道了"}, ensure_ascii=False))
             set_dismissed(it["id"], it.get("updated"), bool(body.get("undo")))
             return self.send(200, "{}")
         if self.path == "/api/release/migration":

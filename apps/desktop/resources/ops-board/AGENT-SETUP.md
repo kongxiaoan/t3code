@@ -6,12 +6,12 @@
 
 - 天机阁是 T3 Code 的内部定制版，桌面 app，管理编码 Agent 会话。
 - 「看板」是 app 里的一个页面（左侧栏「看板」，地址 `/board`），背后是 app 启动时拉起的本地 Python 服务，监听 `127.0.0.1:7788`。
-- 看板汇总：GitLab 的 MR / issue / 待办、GitHub 的 PR / issue、飞书消息、T3 会话。卡片上的按钮会在对应项目目录里开 T3 会话去处理。
+- 看板汇总：GitLab 的 MR / issue / 待办、GitHub 的 PR / issue / 讨论（Discussions）、飞书消息、T3 会话。卡片上的按钮会在对应项目目录里开 T3 会话去处理。
 - 看板的个人配置和状态都在 `~/.ops-board/`：
   - `config.json`：配置（下面有全部字段）
   - `config.json.bak`：上一次保存前的配置
   - `server.log`：看板服务日志
-  - `launches.json`、`dismissed.json`：看板开过的会话（包括标过「解决了 / 不做了」的收尾结果）、点过「知道了」的飞书卡片
+  - `launches.json`、`dismissed.json`：看板开过的会话（包括标过「解决了 / 不做了」的收尾结果）、点过「知道了」的飞书卡片和 GitHub 讨论
   - `release.json`：最近一次统一发布的进度和结果
   - `migration_requests.json`：每个项目最近一次把迁移说明发给谁、对应哪个提交
   - `issue_status.json`：在看板上手动给 issue 标的状态（进行中 / 阻塞 / 待处理），只在本机，不改 GitLab / GitHub
