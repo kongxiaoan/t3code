@@ -244,6 +244,142 @@
         background: var(--todo-bg);
         color: var(--todo);
       }
+      [hidden] {
+        display: none !important;
+      }
+      /* Severity: 1 紧急 · 2 高 · 3 中 · 4 低 */
+      :root {
+        --s1: #c62828;
+        --s1-bg: #fde3e0;
+        --s2: #c2560c;
+        --s2-bg: #fde9d7;
+        --s3: #9a7400;
+        --s3-bg: #fbf1c9;
+        --s4: #8a867d;
+        --s4-bg: #efede8;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --s1: #ff7b72;
+          --s1-bg: #3d1f1c;
+          --s2: #ffa657;
+          --s2-bg: #3b2615;
+          --s3: #e3c04f;
+          --s3-bg: #352c12;
+          --s4: #8b8780;
+          --s4-bg: #2a2927;
+        }
+      }
+      .affair {
+        border-left: 4px solid var(--s4);
+      }
+      .affair.s1 {
+        border-left-color: var(--s1);
+      }
+      .affair.s2 {
+        border-left-color: var(--s2);
+      }
+      .affair.s3 {
+        border-left-color: var(--s3);
+      }
+      .sev {
+        font-size: 11px;
+        font-weight: 600;
+        padding: 0 6px;
+        border-radius: 4px;
+        background: var(--s4-bg);
+        color: var(--s4);
+      }
+      .sev.s1 {
+        background: var(--s1-bg);
+        color: var(--s1);
+      }
+      .sev.s2 {
+        background: var(--s2-bg);
+        color: var(--s2);
+      }
+      .sev.s3 {
+        background: var(--s3-bg);
+        color: var(--s3);
+      }
+      .stage {
+        margin: 2px 0 6px;
+        font-size: 12px;
+        color: var(--sub);
+      }
+      .stage b {
+        color: var(--text);
+        font-weight: 600;
+      }
+      .stage.me b {
+        color: var(--bad);
+      }
+      .parts {
+        border-top: 1px dashed var(--line);
+        margin-top: 6px;
+        padding-top: 4px;
+      }
+      .part {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        font-size: 12px;
+        color: var(--sub);
+        padding: 2px 0;
+        min-width: 0;
+      }
+      .part .what {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .part .ref {
+        color: var(--text);
+        font-weight: 500;
+      }
+      .part[data-card]:hover .what {
+        text-decoration: underline;
+        cursor: pointer;
+      }
+      .part button {
+        padding: 0 7px;
+        font-size: 11px;
+      }
+      .sevbar {
+        display: flex;
+        gap: 6px;
+      }
+      .sevbar button {
+        display: inline-flex;
+        gap: 5px;
+        align-items: center;
+      }
+      .sevbar .sw {
+        width: 8px;
+        height: 8px;
+        border-radius: 2px;
+        background: var(--s4);
+      }
+      .sevbar .sw.s1 {
+        background: var(--s1);
+      }
+      .sevbar .sw.s2 {
+        background: var(--s2);
+      }
+      .sevbar .sw.s3 {
+        background: var(--s3);
+      }
+      .wip.over {
+        color: var(--bad);
+        font-weight: 600;
+      }
+      .more {
+        width: 100%;
+        font-size: 12px;
+        color: var(--sub);
+      }
       .itabs {
         display: flex;
         gap: 4px;
@@ -490,6 +626,7 @@
       .dupe {
         display: flex;
         gap: 8px;
+        flex-wrap: wrap;
         align-items: center;
       }
       .dupe button,
@@ -1021,10 +1158,14 @@
         models = [],
         showDismissed = false,
         issueTab = "all",
-        query = "";
+        query = "",
+        view = "affairs",
+        sevFilter = 0,
+        expanded = {};
       try {
         filter = localStorage.getItem("board.filter") || "all";
         issueTab = localStorage.getItem("board.issueTab") || "all";
+        view = localStorage.getItem("board.view") || "affairs";
       } catch {}
 
       const $ = (s) => document.querySelector(s);
@@ -1149,6 +1290,239 @@
   </div></div></div>`;
       }
 
+      // ---- 按事情：一个 issue 连同它的 MR / PR、会话算一件事
+      const SEV = { 1: "紧急", 2: "高", 3: "中", 4: "低" };
+      const SEV_TIP = {
+        1: "priority::p0、严重标签",
+        2: "priority::p1，或我的 MR CI 失败 / 冲突 / 被要求修改，或阻塞",
+        3: "priority::p2，或要我回的飞书",
+        4: "p3 或没标优先级",
+      };
+      function itemSev(it) {
+        const tags = [...(it.labels || []), ...(it.chips || []).map((c) => c.t)].join(" ");
+        const p = /priority::p(\d)/i.exec(tags);
+        let s = p ? Math.min(4, +p[1] + 1) : 4;
+        if (/severity::(critical|blocker|s1)|严重|紧急/i.test(tags)) s = 1;
+        const mine = it.kind === "mr" && it.col !== "other" && it.col !== "draft";
+        if (mine && /CI 失败|有冲突|有人要求修改/.test(tags)) s = Math.min(s, 2);
+        if (it.kind === "issue" && istate(it) === "blocked") s = Math.min(s, 2);
+        if (it.kind === "feishu" && it.col === "act") s = Math.min(s, 3);
+        return s;
+      }
+      const keyOf = (it) => (it.gl ? `${it.gl.path}#${it.gl.iid}` : null);
+      function buildAffairs() {
+        const items = data.items.filter((it) => !it.dismissed);
+        const affairs = [];
+        const byIssue = new Map();
+        const ofItem = new Map();
+        const add = (lead) => {
+          const a = { id: lead.id, lead, items: [lead], sessions: [] };
+          affairs.push(a);
+          ofItem.set(lead.id, a);
+          return a;
+        };
+        for (const it of items) if (it.kind === "issue") byIssue.set(keyOf(it), add(it));
+        for (const it of items) {
+          if (it.kind === "issue") continue;
+          const a = (it.links || []).map((k) => byIssue.get(k)).find(Boolean);
+          if (a) {
+            a.items.push(it);
+            ofItem.set(it.id, a);
+          } else add(it);
+        }
+        // Sessions whose card is gone (MR merged, issue closed) still need closing out.
+        const gone = new Map();
+        for (const s of data.sessions || []) {
+          let a = ofItem.get(s.source);
+          if (!a && s.from_board) {
+            const k = s.source || s.id;
+            a = gone.get(k);
+            if (!a) {
+              const [, path, ref] = /^\w+:(.+?)([!#]\d+)$/.exec(s.source || "") || [];
+              a = {
+                id: "gone:" + k,
+                gone: true,
+                lead: {
+                  id: "gone:" + k,
+                  kind: "gone",
+                  project: s.project,
+                  ref: ref || "",
+                  title: s.title.replace(/^\S+\s+\S+\s+[!#]\d+\s+/, "") || s.title,
+                  path,
+                },
+                items: [],
+                sessions: [],
+              };
+              gone.set(k, a);
+              affairs.push(a);
+            }
+          }
+          if (a) a.sessions.push(s);
+        }
+        for (const a of affairs) {
+          a.sev = Math.min(...a.items.map(itemSev), a.gone ? 4 : 9);
+          a.open = a.sessions.filter((s) => !s.outcome);
+          a.closed = a.sessions.filter((s) => s.outcome);
+          a.stage = stageOf(a);
+          a.num = Math.max(...a.items.map((i) => itemNumber(i) ?? -1), -1);
+        }
+        return affairs;
+      }
+      function stageOf(a) {
+        const open = a.open;
+        const ref = (i) => `${i.ref} `;
+        if (open.some((s) => s.status === "waiting"))
+          return { col: "me", who: "你", t: "会话在等你回答" };
+        if (!a.gone && open.some(freshResult))
+          return { col: "me", who: "你", t: "会话做完了，等你看结果" };
+        const act = a.items.find((i) => i.col === "act");
+        if (act) return { col: "me", who: "你", t: ref(act) + act.reason };
+        const mg = a.items.find((i) => i.col === "merge");
+        if (mg) return { col: "me", who: "你", t: ref(mg) + mg.reason };
+        if (open.some((s) => BUSY.includes(s.status)))
+          return { col: "moving", who: "会话", t: "会话在跑" };
+        if (a.gone && open.length)
+          return {
+            col: "close",
+            who: "你",
+            t: "GitLab / GitHub 上已经结束（合并或关闭），确认一下就收尾",
+          };
+        if (open.length)
+          return { col: "close", who: "你", t: "会话做完了、你也看过了，问题解决了吗" };
+        if (a.gone) return { col: "done", who: "", t: "已收尾" };
+        const wait = a.items.find((i) => i.col === "wait");
+        if (wait) {
+          const who = /CI/.test(wait.reason) ? "CI" : /作者/.test(wait.reason) ? "作者" : "别人";
+          return { col: "moving", who, t: ref(wait) + wait.reason };
+        }
+        if (a.lead.kind === "issue" && istate(a.lead) === "blocked")
+          return {
+            col: "moving",
+            who: "别人",
+            t: "阻塞" + (a.lead.istate_manual ? "（手动标的）" : ""),
+          };
+        if (a.lead.kind === "issue" && a.items.length === 1 && istate(a.lead) === "todo")
+          return { col: "queue", who: "", t: "还没开始" };
+        if (a.lead.kind === "issue") return { col: "moving", who: "你", t: "进行中，还没有 MR" };
+        return { col: "queue", who: "", t: a.lead.reason || "" };
+      }
+      const AFFAIR_COLS = [
+        { key: "me", name: "要我做的", hint: "按严重程度排", limit: 5 },
+        { key: "close", name: "收尾", hint: "会话做完了，确认结果" },
+        { key: "moving", name: "在推进", hint: "会话在跑 · 等别人 · 等 CI" },
+        { key: "queue", name: "排队", hint: "还没开始 · 没请我 · 飞书", folded: true },
+      ];
+      // A result nobody opened for a day was most likely read in T3 directly; it goes to 收尾, not 要我做的.
+      const freshResult = (s) => s.unread && Date.now() - new Date(s.updated || 0) < 86400e3;
+      const isActive = (a) =>
+        (a.stage.col === "me" || a.stage.col === "moving") &&
+        a.open.some((s) => BUSY.includes(s.status) || s.status === "waiting" || freshResult(s));
+      const sessLabel = (s) =>
+        `${s.label || "会话"} · ${STATUS[s.status] || s.status || ""}${s.unread ? " · 新结果" : ""}`;
+      function partItem(it) {
+        const bad = (it.chips || []).filter((c) => c.c === "bad" || c.c === "warn").slice(0, 2);
+        const kind =
+          it.kind === "mr"
+            ? "MR"
+            : it.kind === "issue"
+              ? "Issue"
+              : it.kind === "feishu"
+                ? "飞书"
+                : "待办";
+        return `<div class="part" data-card="${esc(it.id)}" title="点开看详情"><span class="chip">${kind}</span><span class="what"><span class="ref">${esc(it.ref)}</span> ${esc(it.reason || "")}</span>${bad.map((c) => `<span class="chip ${esc(c.c)}">${esc(c.t)}</span>`).join("")}</div>`;
+      }
+      function partSession(s) {
+        const btns = s.outcome
+          ? `<span class="chip ok">${s.outcome === "solved" ? "解决了" : "不做了"}</span><button data-outcome="${esc(s.id)}" data-o="">撤回</button>`
+          : (s.link ? `<button data-opensess="${esc(s.id)}">去看看</button>` : "") +
+            (s.from_board && !BUSY.includes(s.status)
+              ? `<button data-outcome="${esc(s.id)}" data-o="solved" title="问题解决了，收起这个会话">解决了</button><button data-outcome="${esc(s.id)}" data-o="dropped" title="不再继续，收起这个会话">不做了</button>`
+              : "");
+        return `<div class="part"><span class="dot ${esc(s.status)}"></span><span class="what">${esc(sessLabel(s))} · ${age(s.updated)}</span>${btns}</div>`;
+      }
+      function affairCard(a) {
+        const L = a.lead;
+        const reply = a.items
+          .map((i) => i.launch)
+          .find((l) => l?.reply && l.unread && !BUSY.includes(l.status));
+        const refs = a.items.map((i) => i.ref).filter(Boolean);
+        const primary = (L.actions || []).slice(0, 2);
+        const acts =
+          L.kind === "gone"
+            ? ""
+            : primary
+                .map(
+                  (x, i) =>
+                    `<button data-id="${esc(L.id)}" data-a="${i}" class="${x.primary ? "primary" : ""}">${esc(x.label)}</button>`,
+                )
+                .join("") +
+              `<button data-id="${esc(L.id)}" data-a="custom">自定义…</button>` +
+              dismissButton(L) +
+              istateSelect(L);
+        const parts = [
+          ...a.items.slice(L.kind === "gone" ? 0 : 1).map(partItem),
+          ...a.open.map(partSession),
+          ...(expanded["closed:" + a.id] ? a.closed.map(partSession) : []),
+        ];
+        const closedBtn = a.closed.length
+          ? `<div class="part"><button data-expand="closed:${esc(a.id)}">${expanded["closed:" + a.id] ? "收起" : `已收尾的会话 ${a.closed.length}`}</button></div>`
+          : "";
+        return `<div class="card affair s${a.sev}" ${L.kind === "gone" ? "" : `data-card="${esc(L.id)}"`} title="${L.kind === "gone" ? "" : "点开看详情"}">
+    <div class="top"><span class="sev s${a.sev}" title="${esc(SEV_TIP[a.sev] || "")}">${SEV[a.sev] || "低"}</span><span class="proj">${esc(L.project || "")}</span><span>${esc(refs.join(" · ") || L.ref || "")}</span><span class="age">${L.updated ? age(L.updated) : ""}</span></div>
+    <div class="title">${L.url ? `<a href="${esc(L.url)}" target="_blank" rel="noopener">${esc(L.title)}</a>` : esc(L.title)}</div>
+    <div class="stage ${a.stage.who === "你" ? "me" : ""}">${a.stage.who ? `<b>卡在${esc(a.stage.who)}</b> · ` : ""}${esc(a.stage.t)}</div>
+    ${reply ? `<div class="result unread"><span class="new">新结果</span>${esc(plain(reply.reply).slice(0, 220))}</div>` : ""}
+    ${parts.length || closedBtn ? `<div class="parts">${parts.join("")}${closedBtn}</div>` : ""}
+    ${acts ? `<div class="acts">${acts}</div>` : ""}
+  </div>`;
+      }
+      function affairsBoard(q) {
+        let affairs = buildAffairs();
+        if (q)
+          affairs = affairs.filter(
+            (a) => a.items.some((i) => matchQuery(i, q)) || (a.gone && matchQuery(a.lead, q)),
+          );
+        const counts = { 1: 0, 2: 0, 3: 0, 4: 0 };
+        for (const a of affairs)
+          if (a.stage.col !== "done" && a.stage.col !== "queue") counts[a.sev]++;
+        const shown = sevFilter ? affairs.filter((a) => a.sev === sevFilter) : affairs;
+        const active = affairs.filter(isActive).length;
+        const limit = data.wip_limit || 5;
+        lastAffairs = { active, limit, affairs };
+        const cols = AFFAIR_COLS.map((c) => {
+          const list = shown
+            .filter((a) => a.stage.col === c.key)
+            .sort((x, y) => x.sev - y.sev || y.num - x.num);
+          const folded = !q && c.folded && !expanded["col:" + c.key];
+          const cap = !q && c.limit && !expanded["col:" + c.key] ? c.limit : Infinity;
+          const body = folded
+            ? `<button class="more" data-expand="col:${c.key}">展开 ${list.length} 件</button>`
+            : (list.length
+                ? list.slice(0, cap).map(affairCard).join("")
+                : `<div class="empty">${c.key === "me" ? "没有要你处理的 🎉" : "空"}</div>`) +
+              (list.length > cap
+                ? `<button class="more" data-expand="col:${c.key}">还有 ${list.length - cap} 件</button>`
+                : "") +
+              ((c.folded || c.limit) && expanded["col:" + c.key] && !q
+                ? `<button class="more" data-expand="col:${c.key}">收起</button>`
+                : "");
+          const gone = list.filter((a) => a.gone).flatMap((a) => a.open);
+          const sweep =
+            c.key === "close" && gone.length > 1 && !q
+              ? `<button class="more" data-sweep title="这些 MR / issue 已经合并或关闭，把它们的会话都标为「解决了」">已结束的 ${gone.length} 个会话全部标为解决了</button>`
+              : "";
+          const wip =
+            c.key === "moving"
+              ? `<span class="wip ${active > limit ? "over" : ""}" title="有会话在进行的事 / 上限（设置里改）">同时进行 ${active}/${limit}</span>`
+              : "";
+          return `<section class="col"><h2>${esc(c.name)} <span class="n">${list.length}</span>${wip}<span class="hint">${esc(c.hint)}</span></h2>${sweep}${body}</section>`;
+        }).join("");
+        sevCounts = counts;
+        return cols;
+      }
+      let lastAffairs = { active: 0, limit: 5, affairs: [] },
+        sevCounts = { 1: 0, 2: 0, 3: 0, 4: 0 };
+
       let searchMatches = [];
       const itemNumber = (it) => {
         const n = it.gl?.iid ?? (it.kind !== "feishu" ? /[!#](\d+)/.exec(it.ref || "")?.[1] : null);
@@ -1232,6 +1606,7 @@
           return `<section class="col"><h2>${esc(c.name)} <span class="n">${count}</span>${c.hint ? `<span class="hint">${esc(c.hint)}</span>` : ""}</h2>${tabs}${body}</section>`;
         }).join("");
         const n = (k) => data.items.filter((i) => i.col === k && !i.dismissed).length;
+        $("#stats").hidden = view === "affairs";
         $("#stats").innerHTML =
           `<span class="hot">待我 <b>${n("act")}</b></span><span>可合 <b>${n("merge")}</b></span><span>等别人 <b>${n("wait")}</b></span><span>会话 <b>${data.sessions.filter((s) => s.status === "running" || s.status === "waiting").length}</b></span>`;
         $("#updated").textContent = data.refreshing
@@ -1268,6 +1643,25 @@
               `<button class="${filter === k ? "on" : ""} ${cls || ""}" data-f="${k}">${t}</button>`,
           )
           .join("");
+        const viewBtns = [
+          ["affairs", "按事情"],
+          ["types", "按类型"],
+        ]
+          .map(
+            ([k, t]) => `<button class="${view === k ? "on" : ""}" data-view="${k}">${t}</button>`,
+          )
+          .join("");
+        if (view === "affairs") {
+          $("#board").innerHTML = affairsBoard(q);
+          $("#filters").innerHTML =
+            viewBtns +
+            `<span class="sevbar">${[1, 2, 3, 4]
+              .map(
+                (k) =>
+                  `<button class="${sevFilter === k ? "on" : ""}" data-sev="${k}" title="只看「${SEV[k]}」：${esc(SEV_TIP[k])}"><span class="sw s${k}"></span>${SEV[k]} ${sevCounts[k]}</button>`,
+              )
+              .join("")}</span>`;
+        } else $("#filters").innerHTML = viewBtns + $("#filters").innerHTML;
         document.title = (n("act") ? `(${n("act")}) ` : "") + "工作看板";
         renderReleaseButton();
         if ($("#rel").open && relData) {
@@ -1306,6 +1700,34 @@
           } catch {}
           return render();
         }
+        const vb = e.target.closest("[data-view]");
+        if (vb) {
+          view = vb.dataset.view;
+          try {
+            localStorage.setItem("board.view", view);
+          } catch {}
+          return render();
+        }
+        const sv = e.target.closest("[data-sev]");
+        if (sv) {
+          sevFilter = sevFilter === +sv.dataset.sev ? 0 : +sv.dataset.sev;
+          return render();
+        }
+        const ex = e.target.closest("[data-expand]");
+        if (ex) {
+          expanded[ex.dataset.expand] = !expanded[ex.dataset.expand];
+          return render();
+        }
+        const os = e.target.closest("[data-opensess]");
+        if (os) {
+          const s = (data.sessions || []).find((x) => x.id === os.dataset.opensess);
+          if (s?.from_board) post("/api/session/seen", { thread: s.id }).catch(() => {});
+          if (s) s.unread = false;
+          return openThread(s?.link);
+        }
+        if (e.target.closest("[data-sweep]")) return sweepGone();
+        const oc = e.target.closest("[data-outcome]");
+        if (oc) return setOutcome(oc.dataset.outcome, oc.dataset.o || null);
         const ol = e.target.closest("[data-openlaunch]");
         if (ol)
           return openThread(data.items.find((x) => x.id === ol.dataset.openlaunch)?.launch?.link);
@@ -1367,6 +1789,48 @@
         }
       });
 
+      async function setOutcome(thread, outcome) {
+        const s = (data.sessions || []).find((x) => x.id === thread);
+        if (!s) return;
+        const before = s.outcome;
+        s.outcome = outcome;
+        render();
+        try {
+          await post("/api/session-outcome", { thread, outcome });
+          toast(outcome ? "已收尾。卡片里「已收尾的会话」能撤回" : "已撤回，会话回到这件事里");
+        } catch (e) {
+          s.outcome = before;
+          render();
+          toast("没改成：" + e.message, 5000);
+        }
+      }
+      async function sweepGone() {
+        const list = lastAffairs.affairs
+          .filter((a) => a.gone && a.stage.col === "close")
+          .flatMap((a) => a.open);
+        if (
+          !list.length ||
+          !confirm(
+            `把 ${list.length} 个会话标为「解决了」？它们对应的 MR / issue 都已合并或关闭。每张卡片里都能撤回。`,
+          )
+        )
+          return;
+        let failed = 0;
+        for (const s of list) {
+          try {
+            await post("/api/session-outcome", { thread: s.id, outcome: "solved" });
+            s.outcome = "solved";
+          } catch {
+            failed++;
+          }
+        }
+        render();
+        toast(
+          failed
+            ? `${list.length - failed} 个已收尾，${failed} 个没改成`
+            : `已收尾 ${list.length} 个会话`,
+        );
+      }
       async function setDismissed(id, undo) {
         const it = data.items.find((x) => x.id === id);
         if (!it) return;
@@ -1407,7 +1871,18 @@
         $("#dlgDupe").innerHTML = dupeText
           ? `<span>${esc(dupeText)}</span>${l.link ? `<button data-dupeopen>去看看</button>` : ""}`
           : "";
-        $("#dlgGo").textContent = launchActive(l) ? "仍然再开一个" : "允许，开会话";
+        const aff = buildAffairs().find((x) => x.items.some((i) => i.id === it.id));
+        const { limit } = lastAffairs;
+        const active = buildAffairs().filter(isActive).length;
+        pending.overWip = !launchActive(l) && !(aff && isActive(aff)) && active >= limit;
+        if (pending.overWip)
+          $("#dlgDupe").innerHTML +=
+            `<span>已经有 ${active} 件事在同时进行（上限 ${limit}）。建议先把「收尾」「要我做的」里的处理掉再开新的。</span>`;
+        $("#dlgGo").textContent = launchActive(l)
+          ? "仍然再开一个"
+          : pending.overWip
+            ? "超过上限，仍然开"
+            : "允许，开会话";
         const want = models.find((m) => m.tier === (a.tier || "simple")) || models[0];
         $("#dlgModel").innerHTML = models
           .map(
@@ -1763,6 +2238,7 @@
           <h4>刷新和其他</h4>
           <div class="grid">
             <label for="cf_refresh_min">自动刷新间隔</label><div class="inline"><input id="cf_refresh_min" type="number" min="1" max="60" step="1" value="${Math.max(1, Math.round(c.refresh_seconds / 60))}"><span class="help" style="margin:0">分钟（页面每 15 秒取一次结果）</span></div>
+            <label for="cf_wip_limit">同时进行的事</label><div class="inline"><input id="cf_wip_limit" data-k="wip_limit" type="number" min="1" max="30" value="${esc(c.wip_limit || 5)}"><span class="help" style="margin:0">件，超过时开新会话会先提醒</span></div>
             <label for="cf_default_dir">默认目录</label><div><select id="cf_default_dir"><option value="">第一个项目</option>${dirOpts}</select> <span class="help">飞书消息开会话时用</span></div>
             <label for="cf_feishu_chats">飞书看几个会话</label><div class="inline"><input id="cf_feishu_chats" data-k="feishu_chats" type="number" min="1" max="50" value="${esc(c.feishu_chats)}"><span class="help" style="margin:0">最近活跃的</span></div>
             <label for="cf_feishu_hours">飞书看多久</label><div class="inline"><input id="cf_feishu_hours" data-k="feishu_hours" type="number" min="1" max="336" value="${esc(c.feishu_hours)}"><span class="help" style="margin:0">小时内的消息</span></div>

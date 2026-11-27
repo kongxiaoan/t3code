@@ -18,6 +18,7 @@ CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
 DEFAULTS = {
     "port": 7788,
     "refresh_seconds": 180,
+    "wip_limit": 5,
     "gitlab_host": "gitlab.fluxvitae.com",
     "gitlab_user": "",
     "gitlab_aliases": [],
@@ -243,7 +244,28 @@ def classify_mr(p, mr):
         "ref": f"!{mr['iid']}", "title": mr["title"], "url": url, "author": author, "reason": reason,
         "chips": chips, "updated": mr["updated_at"], "excerpt": excerpt, "actions": actions,
         "gl": {"type": "mr", "path": p["path"], "iid": mr["iid"]},
+        "links": issue_links(p["path"], mr["title"], mr.get("description"), branch=mr.get("source_branch")),
     }
+
+
+ISSUE_REF = re.compile(r"(?<![\w!&])(?:([\w.-]+/[\w./-]+?))?#(\d+)\b")
+ISSUE_URL = re.compile(r"https?://[^/\s]+/([\w.-]+/[\w./-]+?)/(?:-/)?issues/(\d+)\b")
+BRANCH_ISSUE = re.compile(r"(?:^|/)(?:issue[-_]?)?(\d+)[-_]")
+
+
+def issue_links(path, *texts, branch=""):
+    """Issues an MR / PR says it works on: `#12`, `group/proj#12`, issue URLs, or a `12-…` branch."""
+    out = []
+    for t in texts:
+        t = t or ""
+        for m in ISSUE_URL.finditer(t):
+            out.append(f"{m.group(1)}#{m.group(2)}")
+        for m in ISSUE_REF.finditer(ISSUE_URL.sub("", t)):
+            out.append(f"{m.group(1) or path}#{m.group(2)}")
+    m = BRANCH_ISSUE.search(branch or "")
+    if m:
+        out.append(f"{path}#{m.group(1)}")
+    return list(dict.fromkeys(out))
 
 
 user_ids = {}
@@ -432,7 +454,7 @@ def gh_me():
 INSIDE = {"OWNER", "MEMBER", "COLLABORATOR"}
 PR_FIELDS = ("number,title,url,author,isDraft,isCrossRepository,maintainerCanModify,reviewRequests,reviewDecision,"
              "mergeStateStatus,mergeable,statusCheckRollup,assignees,updatedAt,createdAt,changedFiles,latestReviews,"
-             "headRefName,baseRefName,headRefOid")
+             "headRefName,baseRefName,headRefOid,body,closingIssuesReferences")
 CHECK_OK = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 CHECK_BAD = {"FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ERROR"}
 
@@ -566,6 +588,9 @@ def classify_pr(p, pr, assoc, waiting):
         "ref": f"#{n}", "title": pr["title"], "url": url, "author": author, "reason": reason,
         "chips": chips, "updated": pr["updatedAt"], "excerpt": None, "actions": actions,
         "gl": {"type": "mr", "forge": "github", "path": repo, "iid": n},
+        "links": list(dict.fromkeys(
+            [f"{repo}#{c['number']}" for c in pr.get("closingIssuesReferences") or [] if c.get("number")]
+            + issue_links(repo, pr["title"], pr.get("body"), branch=pr.get("headRefName")))),
     }
 
 
@@ -1002,10 +1027,17 @@ def sessions(errors, threads_by_id, mr_threads):
                 detected_provider["claude"] = t["providerInstanceId"]
             threads_by_id[tid] = {"status": st, "link": t.get("link"), "updated": t.get("updatedAt") or t.get("updated_at")}
             mine = tid in launched
-            if st in ("running", "waiting", "starting") or (mine and time.time() - launched[tid]["at"] < 86400):
+            l = launched.get(tid, {})
+            updated = t.get("updatedAt") or t.get("updated_at")
+            outcome = l.get("outcome")
+            if outcome and (ts(updated) or 0) > l.get("outcome_at", 0) + 60:
+                outcome = None  # worked on again after it was closed out
+            if st in ("running", "waiting", "starting") or (mine and time.time() - l["at"] < LAUNCH_SHOWN_FOR):
                 out.append({"id": tid, "status": st, "title": t.get("title") or "", "project": p["short"],
-                            "from_board": mine, "source": launched.get(tid, {}).get("source"),
-                            "updated": t.get("updatedAt") or t.get("updated_at")})
+                            "from_board": mine, "source": l.get("source"), "link": t.get("link"),
+                            "label": l.get("label"), "at": l.get("at"), "outcome": outcome,
+                            "unread": mine and st not in BUSY and (ts(updated) or 0) > (l.get("seen") or 0),
+                            "updated": updated})
     out.sort(key=lambda x: ({"waiting": 0, "running": 1}.get(x["status"], 2), x["title"]))
     return out
 
@@ -1176,6 +1208,32 @@ def mark_seen(tid):
         for it in state["items"]:
             if (it.get("launch") or {}).get("thread") == tid:
                 it["launch"]["unread"] = False
+        for s in state["sessions"]:
+            if s["id"] == tid:
+                s["unread"] = False
+
+
+OUTCOMES = ("solved", "dropped")
+
+
+def set_outcome(tid, outcome):
+    """Close out a board session (solved / not worth continuing), or reopen it with None."""
+    if outcome is not None and outcome not in OUTCOMES:
+        raise ValueError("bad outcome")
+    with launches_lock:
+        l = load_launches()
+        if tid not in l:
+            raise KeyError("不是看板开的会话")
+        if outcome:
+            l[tid].update(outcome=outcome, outcome_at=time.time(), seen=time.time())
+        else:
+            l[tid].pop("outcome", None)
+            l[tid].pop("outcome_at", None)
+        json.dump(l, open(STATE_FILE, "w"), ensure_ascii=False, indent=1)
+    with lock:
+        for s in state["sessions"]:
+            if s["id"] == tid:
+                s.update(outcome=outcome, unread=False)
 
 
 def session_send(tid, message):
@@ -1236,7 +1294,8 @@ def clean_config(body):
         return [x.strip() for x in v if str(x).strip()]
 
     def num(k, lo, hi):
-        name = {"refresh_seconds": "刷新间隔（秒）", "feishu_chats": "飞书会话数", "feishu_hours": "飞书小时数"}[k]
+        name = {"refresh_seconds": "刷新间隔（秒）", "feishu_chats": "飞书会话数", "feishu_hours": "飞书小时数",
+                "wip_limit": "同时进行的事"}[k]
         try:
             v = int(body.get(k))
         except (TypeError, ValueError):
@@ -1269,6 +1328,7 @@ def clean_config(body):
     cfg = {
         "port": CFG.get("port", 7788),
         "refresh_seconds": num("refresh_seconds", 30, 3600),
+        "wip_limit": num("wip_limit", 1, 30) if body.get("wip_limit") not in (None, "") else CFG.get("wip_limit") or 5,
         "gitlab_host": text("gitlab_host") or DEFAULTS["gitlab_host"],
         "gitlab_user": text("gitlab_user"),
         "gitlab_aliases": names("gitlab_aliases"),
@@ -1857,7 +1917,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, json.dumps([{"tier": k, "model": v, "name": MODEL_NAMES.get(v, v)} for k, v in MODELS.items()]))
         if self.path == "/api/state":
             with lock:
-                live = {**state, "setup": setup_needed(), "refresh_seconds": CFG["refresh_seconds"]}
+                live = {**state, "setup": setup_needed(), "refresh_seconds": CFG["refresh_seconds"],
+                        "wip_limit": CFG.get("wip_limit") or 5}
             with release_lock:
                 live["release_run"] = dict(release_run)
                 return self.send(200, json.dumps(live, ensure_ascii=False))
@@ -1953,6 +2014,14 @@ class H(BaseHTTPRequestHandler):
             if it["kind"] != "feishu":
                 return self.send(400, json.dumps({"error": "只有飞书消息能点知道了"}, ensure_ascii=False))
             set_dismissed(it["id"], it.get("updated"), bool(body.get("undo")))
+            return self.send(200, "{}")
+        if self.path == "/api/session-outcome":
+            try:
+                set_outcome(body.get("thread"), body.get("outcome"))
+            except KeyError as e:
+                return self.send(404, json.dumps({"error": e.args[0]}, ensure_ascii=False))
+            except ValueError as e:
+                return self.send(400, json.dumps({"error": str(e)}, ensure_ascii=False))
             return self.send(200, "{}")
         if self.path == "/api/issue-status":
             with lock:
