@@ -1014,6 +1014,46 @@
         background: var(--warn-bg);
         color: var(--warn);
       }
+      #rel .migbox {
+        margin: 8px 0;
+        padding: 6px 8px;
+        border-radius: 6px;
+        background: var(--warn-bg);
+        color: var(--warn);
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      #rel .migbox button {
+        flex: none;
+      }
+      #mig {
+        width: min(720px, 92vw);
+      }
+      #mig textarea {
+        width: 100%;
+        min-height: 340px;
+        font:
+          12px/1.55 ui-monospace,
+          SFMono-Regular,
+          Menlo,
+          monospace;
+        color: var(--text);
+        background: var(--bg);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 8px;
+        box-sizing: border-box;
+        resize: vertical;
+      }
+      #mig .row {
+        display: flex;
+        gap: 8px;
+        justify-content: flex-end;
+        align-items: center;
+        margin-top: 8px;
+      }
       #rel .errbox {
         margin: 8px 0;
         padding: 6px 8px;
@@ -1134,6 +1174,20 @@
     <dialog id="rel">
       <div class="dhead"><b>统一发布</b><button data-relclose>关闭</button></div>
       <div class="dbody" id="relBody"></div>
+    </dialog>
+    <dialog id="mig">
+      <div class="dhead"><b id="migTitle">发给谁跑迁移</b><button data-migclose>取消</button></div>
+      <div class="dbody">
+        <p class="help" id="migHelp">
+          看板按线上版本和 main 的差别写好了下面这段，可以改，确认后用你的飞书发出去。
+        </p>
+        <textarea id="migText" spellcheck="false"></textarea>
+        <div class="row">
+          <span class="help" id="migNote" style="margin: 0 auto 0 0"></span>
+          <button data-migclose>取消</button>
+          <button class="primary" id="migSend">发送</button>
+        </div>
+      </div>
     </dialog>
     <div id="toast"></div>
 
@@ -2335,6 +2389,50 @@
         renderRelease();
       }
       $("#release").onclick = openRelease;
+      let migPending = null;
+      async function openMigration(short) {
+        const p = relData.projects.find((x) => x.short === short);
+        migPending = { short, main: p.main };
+        $("#migTitle").textContent = `发给 ${p.migration_owner} 跑迁移`;
+        $("#migText").value = "正在对比线上版本和 main 的迁移…";
+        $("#migNote").textContent = "";
+        $("#migSend").disabled = true;
+        $("#mig").showModal();
+        try {
+          const r = await fetch(`/api/release/migration?project=${encodeURIComponent(short)}`);
+          const b = await r.json();
+          if (!r.ok) throw new Error(b.error || r.status);
+          migPending.main = b.main;
+          $("#migText").value = b.text;
+          $("#migNote").textContent = b.sent
+            ? "这个版本已经发过一次了，再发会重复提醒"
+            : `新迁移 ${b.migrations.length} 个${b.edited.length || b.removed.length ? "，有需要注意的地方（见 ⚠️）" : ""}`;
+          $("#migSend").disabled = !b.can_send;
+        } catch (e) {
+          $("#migText").value = "生成不了迁移说明：" + e.message;
+        }
+      }
+      $("#mig").addEventListener("click", (e) => {
+        if (e.target.closest("[data-migclose]")) $("#mig").close();
+      });
+      $("#migSend").onclick = async () => {
+        const btn = $("#migSend");
+        btn.disabled = true;
+        try {
+          await post("/api/release/migration", {
+            project: migPending.short,
+            main: migPending.main,
+            text: $("#migText").value,
+          });
+          $("#mig").close();
+          toast("已发出，等他跑完再点发布");
+          openRelease();
+        } catch (e) {
+          toast("没发出去：" + e.message, 6000);
+        } finally {
+          btn.disabled = false;
+        }
+      };
       const STEP_ICON = { done: "✓", failed: "✗", running: "…" };
       function relRunHtml(run) {
         if (!run?.project) return "";
@@ -2389,6 +2487,15 @@
                 : `这批没有改迁移文件${p.migration_paths?.length ? "" : "（没配置迁移路径，没检查）"}。我确认数据库和旧版本兼容。`
             }确认后看板会把 main 这次的提交登记为可部署。</span></label>`
           : "";
+        const sentAt = p.migration_sent ? new Date(p.migration_sent.at * 1000) : null;
+        const migBox =
+          mig && p.migration_owner && can
+            ? `<div class="migbox"><span>${
+                sentAt
+                  ? `已在 ${esc(sentAt.toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }))} 把迁移说明发给 ${esc(p.migration_owner)}（就是这次的 main）。等他跑完再勾下面的确认。`
+                  : `这批改了数据库迁移，要 ${esc(p.migration_owner)} 先在${esc(p.target)}跑。`
+              }</span><button data-migask="${esc(p.short)}">${sentAt ? "再发一次" : `发给 ${esc(p.migration_owner)} 迁移`}</button></div>`
+            : "";
         return `<h4>${esc(p.short)} → ${esc(p.target)}</h4>
           <div class="facts"><span>线上</span><span>${live}</span>${
             p.activity
@@ -2396,7 +2503,7 @@
               : `<span>进行中</span><span>没有正在部署的版本</span>`
           }<span>main</span><span><code>${esc(p.main.slice(0, 10))}</code></span></div>
           <h4>这次会发布 ${relPending(p)} 个改动</h4>
-          ${list}${warn}
+          ${list}${warn}${migBox}
           ${
             can
               ? `<div class="go">${ck}<span>版本号</span><input type="text" id="relTag-${esc(p.short)}" value="${esc(p.next)}" ${p.reuse ? "readonly" : ""}><button class="primary" data-relgo="${esc(p.short)}">发布到${esc(p.target)}</button><span class="help" style="margin:0">打 tag → 检查和构建镜像 → 部署 → 给每个改动的会话发回执</span></div>`
@@ -2418,6 +2525,8 @@
       }
       $("#rel").addEventListener("click", async (e) => {
         if (e.target.closest("[data-relclose]")) return $("#rel").close();
+        const ask = e.target.closest("[data-migask]");
+        if (ask) return openMigration(ask.dataset.migask);
         const go = e.target.closest("[data-relgo]");
         if (!go) return;
         const short = go.dataset.relgo;

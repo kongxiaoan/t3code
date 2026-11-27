@@ -89,7 +89,7 @@ def gl(path):
 def lark(args):
     code, out, err = sh(["lark-cli", *args, "--as", "user"], timeout=40)
     try:
-        d = json.loads(out)
+        d = json.loads(out or err)
     except Exception:
         raise RuntimeError(f"lark-cli {' '.join(args[:2])}: {(out or err).strip()[:200]}")
     if not d.get("ok"):
@@ -1641,7 +1641,178 @@ def release_status(p, r):
     return {"short": p["short"], "path": path, "target": r["target"], "live": live, "main": main, "activity": activity,
             "pending": pending, "migration": sorted(set(touched)), "inflight": inflight,
             "reuse": reuse, "next": reuse or next_version([t["name"] for t in tags]),
-            "ready_var": bool(r["ready_var"]), "migration_paths": r["migration_paths"]}
+            "ready_var": bool(r["ready_var"]), "migration_paths": r["migration_paths"],
+            "migration_owner": (r.get("migration_owner") or {}).get("name") if (r.get("migration_owner") or {}).get("open_id") else None,
+            "migration_sent": (lambda x: x if x and x.get("main") == main else None)(load_migration_requests().get(p["short"]))}
+
+
+# ---- Migrations someone else runs by hand: tell them what this release needs, in plain words.
+MIGRATION_FILE = os.path.join(DATA_DIR, "migration_requests.json")
+MIGRATION_NAME = re.compile(r'^\s*["\']?(\d{3,}_[\w-]+)["\']?\s*:\s*\{', re.M)
+MIGRATION_OPS = re.compile(
+    r'\.(createTable|alterTable|dropTable|renameTo|createIndex|dropIndex|addColumn|dropColumn|renameColumn|'
+    r'alterColumn|addUniqueConstraint|addCheckConstraint|addForeignKeyConstraint|dropConstraint|'
+    r'insertInto|updateTable|deleteFrom|createType|dropType)\(\s*["\']([^"\']+)["\']')
+RAW_SQL = re.compile(r'\b(create|alter|drop|update|insert\s+into|delete\s+from|truncate)\s+'
+                     r'(table\s+|(?:unique\s+)?index\s+(?:concurrently\s+)?|type\s+)?'
+                     r'(?:if\s+(?:not\s+)?exists\s+)?"?([a-z_][\w.]*)', re.I)
+
+
+def migration_blocks(text):
+    """Migration name -> the source of its body, for files that list migrations as `"0032_x": { … }`."""
+    found = list(MIGRATION_NAME.finditer(text))
+    out = {}
+    for i, m in enumerate(found):
+        body = text[m.end():(found[i + 1].start() if i + 1 < len(found) else len(text))]
+        body = body.split("\n};")[0]  # the last one stops where the list ends
+        # Comments just above the next name describe that one, not this one.
+        out[m.group(1)] = re.sub(r"(?:\n[ \t]*(?://.*)?)+$", "", body)
+    return out
+
+
+def describe_migration(body):
+    """A few short lines: what the migration creates, changes, drops and rewrites."""
+    made, changed, dropped, data, risky = [], {}, [], [], False
+    table = None
+    for op, name in MIGRATION_OPS.findall(body):
+        if op == "createTable":
+            made.append(name)
+            table = None
+        elif op == "alterTable":
+            table = name
+            changed.setdefault(name, [])
+        elif op == "dropTable":
+            dropped.append(f"表 {name}")
+        elif op in ("addColumn", "dropColumn", "renameColumn", "alterColumn") and table:
+            verb = {"addColumn": "加列", "dropColumn": "删列", "renameColumn": "改列名", "alterColumn": "改列"}[op]
+            changed[table].append(f"{verb} {name}")
+            risky |= op in ("dropColumn", "renameColumn")
+        elif op in ("addUniqueConstraint", "addCheckConstraint", "addForeignKeyConstraint") and table:
+            changed[table].append(f"加约束 {name}")
+        elif op == "dropConstraint" and table:
+            changed[table].append(f"删约束 {name}")
+        elif op == "createIndex":
+            changed.setdefault("索引", []).append(f"新建 {name}")
+        elif op == "dropIndex":
+            changed.setdefault("索引", []).append(f"删除 {name}")
+        elif op in ("insertInto", "updateTable", "deleteFrom"):
+            data.append(name)
+    for verb, kind, name in RAW_SQL.findall(body):
+        v, k = verb.lower().split()[0], kind.strip().lower()
+        if v in ("update", "insert", "delete", "truncate"):
+            data.append(name)
+        elif v == "drop" and k:  # a bare "drop" is a clause of an alter table, handled below
+            dropped.append(("索引 " if "index" in k else "类型 " if k == "type" else "表 ") + name)
+        elif v == "create" and k == "table":
+            made.append(name)
+        elif v == "create" and "index" in k:
+            changed.setdefault("索引", []).append(f"新建 {name}")
+        elif v == "alter" and k == "table":
+            what = re.search(rf"alter\s+table\s+(?:if\s+exists\s+)?\"?{re.escape(name)}\"?\s+(add|drop|rename|alter)\s+(column\s+|constraint\s+)?(?:if\s+(?:not\s+)?exists\s+)?\"?(\w+)", body, re.I)
+            if what:
+                act, kind2, col = what.group(1).lower(), (what.group(2) or "").strip().lower(), what.group(3)
+                noun = "约束" if kind2 == "constraint" else "列"
+                verb_zh = {"add": "加", "drop": "删", "rename": "改名", "alter": "改"}[act]
+                changed.setdefault(name, []).append(f"{verb_zh}{noun} {col}")
+                risky |= noun == "列" and act in ("drop", "rename")
+            else:
+                changed.setdefault(name, []).append("改结构")
+    lines = []
+    if made:
+        lines.append("新建表 " + "、".join(dict.fromkeys(made)))
+    for t, what in changed.items():
+        if what:
+            lines.append(f"{t}：" + "、".join(dict.fromkeys(what)))
+    if dropped:
+        lines.append("删除 " + "、".join(dict.fromkeys(dropped)) + "（不能回退）")
+    if data:
+        lines.append("改已有数据：" + "、".join(dict.fromkeys(data)) + "（表大时会慢）")
+    first = re.search(r"((?:^[ \t]*//.*\n?)+)", body, re.M)
+    if first:
+        note = " ".join(x.strip().lstrip("/").strip() for x in first.group(1).splitlines())
+        lines.append("说明：" + (note[:157] + "…" if len(note) > 160 else note))
+    return lines or ["没认出具体操作，看代码"], risky or bool(dropped)
+
+
+def load_migration_requests():
+    try:
+        return json.load(open(MIGRATION_FILE))
+    except Exception:
+        return {}
+
+
+def migration_brief(short):
+    """What this release needs migrated, compared with what production runs, as a message for whoever runs it."""
+    p, r = next(((p, r) for p, r in release_projects() if p["short"] == short), (None, None))
+    if not p:
+        raise KeyError("没有这个发布项目")
+    st = release_status(p, r)
+    if not st["live"]:
+        raise RuntimeError("这个环境还没有成功部署过，没法对比")
+    base = f"projects/{quote(p['path'], safe='')}"
+
+    def at(path, ref):
+        try:
+            return gl_text(f"{base}/repository/files/{quote(path, safe='')}/raw?ref={ref}")
+        except Exception:
+            return ""
+    files = [m for m in r["migration_paths"] if not m.endswith("/")]
+    olds = {f: io.submit(at, f, st["live"]["sha"]) for f in files}
+    news = {f: io.submit(at, f, st["main"]) for f in files}
+    before, after = {}, {}
+    for f in files:
+        before.update(migration_blocks(olds[f].result()))
+        after.update(migration_blocks(news[f].result()))
+    names = sorted(n for n in after if n not in before)
+    edited = sorted(n for n in after if n in before and after[n] != before[n])
+    removed = sorted(n for n in before if n not in after)
+    mrs = [m for m in st["pending"] or [] if m["migration"]]
+    owner = r.get("migration_owner") or {}
+    out, risky_any = [], False
+    out.append(f"【需要数据库迁移】{p['path'].split('/')[-1]} → {r['target']}")
+    out.append(f"{owner.get('name') or ''}你好，这次要发布的改动里有新的数据库迁移，麻烦先在{r['target']}的库上跑一下。".strip())
+    out.append("")
+    out.append(f"代码版本：main @ {st['main'][:10]}（线上是 {st['live']['tag']} @ {st['live']['sha'][:10]}）")
+    if names:
+        out.append(f"要跑的迁移（{len(names)} 个，按顺序执行）：")
+        for i, n in enumerate(names, 1):
+            lines, risky = describe_migration(after[n])
+            risky_any |= risky
+            out.append(f"{i}. {n}")
+            out += [f"   - {x}" for x in lines]
+    else:
+        out.append("迁移列表里没有新增的迁移名，但迁移相关文件改了，请看下面的 MR 确认要不要跑。")
+    if edited:
+        out.append("⚠️ 这些已有的迁移被改了（上线过的迁移不该改，先确认）：" + "、".join(edited))
+    if removed:
+        out.append("⚠️ 这些迁移从列表里去掉或改名了（线上已经跑过的话，新名字会再跑一遍）：" + "、".join(removed))
+    if mrs:
+        out.append("涉及的 MR：")
+        out += [f"- {m['ref']} {m['title']}（{m['author']}）{m['url'] or ''}" for m in mrs]
+    if risky_any:
+        out.append("⚠️ 有删表、删列或改列名，执行后不能回退，旧版本可能读不了。")
+    howto = r.get("migration_howto")
+    if howto:
+        out.append(f"怎么跑：{howto}")
+    out.append("跑完回我一声，我这边再点发布。")
+    sent = load_migration_requests().get(short)
+    return {"text": "\n".join(out), "migrations": names, "edited": edited, "removed": removed, "owner": owner.get("name") or "",
+            "can_send": bool(owner.get("open_id")), "main": st["main"],
+            "sent": sent if sent and sent.get("main") == st["main"] else None}
+
+
+def send_migration_request(short, text, main):
+    p, r = next(((p, r) for p, r in release_projects() if p["short"] == short), (None, None))
+    owner = (r or {}).get("migration_owner") or {}
+    if not owner.get("open_id"):
+        raise KeyError("没配置谁来跑迁移（release.migration_owner）")
+    if not text.strip():
+        raise ValueError("消息是空的")
+    lark(["im", "+messages-send", "--user-id", owner["open_id"], "--text", text])
+    with release_lock:
+        d = load_migration_requests()
+        d[short] = {"main": main, "at": time.time(), "to": owner.get("name") or ""}
+        json.dump(d, open(MIGRATION_FILE, "w"), ensure_ascii=False, indent=1)
 
 
 def release_overview(errors):
@@ -1930,6 +2101,14 @@ class H(BaseHTTPRequestHandler):
             with release_lock:
                 run = dict(release_run)
             return self.send(200, json.dumps({"projects": rel, "errors": errors, "run": run}, ensure_ascii=False))
+        if self.path.startswith("/api/release/migration?"):
+            short = (parse_qs(urlparse(self.path).query).get("project") or [""])[0]
+            try:
+                return self.send(200, json.dumps(migration_brief(short), ensure_ascii=False))
+            except KeyError as e:
+                return self.send(404, json.dumps({"error": e.args[0]}, ensure_ascii=False))
+            except Exception as e:
+                return self.send(500, json.dumps({"error": str(e)[:400]}, ensure_ascii=False))
         if self.path.startswith("/api/session?"):
             tid = (parse_qs(urlparse(self.path).query).get("thread") or [""])[0]
             if tid not in load_launches():
@@ -2014,6 +2193,16 @@ class H(BaseHTTPRequestHandler):
             if it["kind"] != "feishu":
                 return self.send(400, json.dumps({"error": "只有飞书消息能点知道了"}, ensure_ascii=False))
             set_dismissed(it["id"], it.get("updated"), bool(body.get("undo")))
+            return self.send(200, "{}")
+        if self.path == "/api/release/migration":
+            try:
+                send_migration_request(body.get("project"), str(body.get("text") or ""), body.get("main"))
+            except KeyError as e:
+                return self.send(404, json.dumps({"error": e.args[0]}, ensure_ascii=False))
+            except ValueError as e:
+                return self.send(400, json.dumps({"error": str(e)}, ensure_ascii=False))
+            except Exception as e:
+                return self.send(500, json.dumps({"error": str(e)[:400]}, ensure_ascii=False))
             return self.send(200, "{}")
         if self.path == "/api/session-outcome":
             try:

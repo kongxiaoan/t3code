@@ -22,6 +22,8 @@
         "deploy_job": "deploy:prod",
         "ready_var": "",
         "migration_paths": [],
+        "migration_owner": { "name": "跑迁移的人", "open_id": "ou_xxx" },
+        "migration_howto": "用迁移账号执行迁移脚本，失败就停",
         "target": "生产"
       }
     },
