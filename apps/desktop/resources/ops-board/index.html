@@ -118,6 +118,25 @@
         display: flex;
         gap: 6px;
       }
+      #search {
+        font: inherit;
+        width: 190px;
+        padding: 4px 10px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: var(--panel);
+        color: var(--text);
+      }
+      #search:focus {
+        outline: none;
+        border-color: var(--accent);
+      }
+      .searchnote {
+        margin: 0 16px;
+        padding: 6px 10px;
+        color: var(--sub);
+        font-size: 12px;
+      }
       .filters button.on {
         background: var(--text);
         color: var(--bg);
@@ -916,6 +935,13 @@
     <header>
       <h1>工作看板</h1>
       <div class="stats" id="stats"></div>
+      <input
+        id="search"
+        type="search"
+        placeholder="搜编号或标题  /"
+        title="输入 154、!154 或 #154 只显示这一项；回车打开详情；Esc 清空"
+        autocomplete="off"
+      />
       <div class="spacer"></div>
       <div class="filters" id="filters"></div>
       <button id="dismissed" hidden title="显示点过「知道了」的卡片"></button>
@@ -929,6 +955,7 @@
     <div id="errors"></div>
     <div id="notices"></div>
     <div id="setup"></div>
+    <div class="searchnote" id="searchNote" hidden></div>
     <main class="board" id="board"></main>
 
     <dialog id="dlg">
@@ -993,7 +1020,8 @@
         justLaunched = {},
         models = [],
         showDismissed = false,
-        issueTab = "all";
+        issueTab = "all",
+        query = "";
       try {
         filter = localStorage.getItem("board.filter") || "all";
         issueTab = localStorage.getItem("board.issueTab") || "all";
@@ -1121,6 +1149,23 @@
   </div></div></div>`;
       }
 
+      let searchMatches = [];
+      const itemNumber = (it) => {
+        const n = it.gl?.iid ?? (it.kind !== "feishu" ? /[!#](\d+)/.exec(it.ref || "")?.[1] : null);
+        return n == null ? null : Number(n);
+      };
+      function parseQuery(raw) {
+        const t = raw.trim();
+        if (!t) return null;
+        const m = /^[!#]?(\d+)$/.exec(t);
+        return m ? { num: Number(m[1]) } : { text: t.toLowerCase() };
+      }
+      function matchQuery(it, q) {
+        if (q.num != null) return itemNumber(it) === q.num;
+        return `${it.ref || ""} ${it.title || ""} ${it.author || ""}`
+          .toLowerCase()
+          .includes(q.text);
+      }
       function render() {
         const dismissedCount = data.items.filter((it) => it.dismissed).length;
         if (!dismissedCount) showDismissed = false;
@@ -1128,35 +1173,41 @@
         dbtn.hidden = !dismissedCount;
         dbtn.textContent = `已忽略 ${dismissedCount}`;
         dbtn.classList.toggle("on", showDismissed);
-        const items = data.items.filter(
-          (it) =>
-            (showDismissed ? it.dismissed : !it.dismissed) &&
-            (filter === "all" ||
-              (filter === "unread"
-                ? it.launch?.unread
-                : filter === "gitlab"
-                  ? it.kind !== "feishu"
-                  : it.kind === filter)),
+        const q = parseQuery(query);
+        const items = data.items.filter((it) =>
+          q
+            ? matchQuery(it, q)
+            : (showDismissed ? it.dismissed : !it.dismissed) &&
+              (filter === "all" ||
+                (filter === "unread"
+                  ? it.launch?.unread
+                  : filter === "gitlab"
+                    ? it.kind !== "feishu"
+                    : it.kind === filter)),
         );
         const by = Object.fromEntries(COLS.map((c) => [c.key, []]));
         for (const it of items) (by[it.col] || by.wait).push(it);
-        const prio = (it) => {
-          const l = (it.chips || []).map((c) => c.t).join(" ");
-          const m = l.match(/priority::p(\d)/);
-          return m ? +m[1] : 9;
-        };
+        // Numbered items (MR / PR / issue) go newest number first; the rest by last update.
         for (const k in by)
           by[k].sort(
             (a, b) =>
-              (k === "issue" ? prio(a) - prio(b) : 0) ||
+              (itemNumber(b) ?? -1) - (itemNumber(a) ?? -1) ||
               new Date(b.updated || 0) - new Date(a.updated || 0),
           );
+        searchMatches = q ? items : [];
+        const note = $("#searchNote");
+        note.hidden = !q;
+        if (q)
+          note.textContent = items.length
+            ? `搜「${query.trim()}」：${items.length} 项${items.length === 1 ? "，回车打开详情" : ""}（含已忽略的；Esc 清空）`
+            : `没有找到「${query.trim()}」。看板只收和你有关的项，可能不在这里。`;
         const issueCount = { all: by.issue.length };
         for (const it of by.issue) issueCount[istate(it)] = (issueCount[istate(it)] || 0) + 1;
         $("#board").innerHTML = COLS.map((c) => {
           let list = c.key === "sessions" ? data.sessions : by[c.key];
           let tabs = "";
-          if (c.key === "issue" && by.issue.length) {
+          if (q && c.key === "sessions") return "";
+          if (c.key === "issue" && by.issue.length && !q) {
             if (issueTab !== "all") list = list.filter((it) => istate(it) === issueTab);
             tabs = `<div class="itabs">${[["all", "全部"], ...Object.entries(ISTATE)]
               .map(
@@ -1165,7 +1216,7 @@
               )
               .join("")}</div>`;
           }
-          if ((showDismissed || filter === "unread") && (c.key === "sessions" || !list.length))
+          if ((q || showDismissed || filter === "unread") && (c.key === "sessions" || !list.length))
             return "";
           if (
             c.key !== "sessions" &&
@@ -1571,7 +1622,31 @@
           if (!acked) window.open(link, "_blank", "noopener");
         }, 600);
       }
+      $("#search").addEventListener("input", (e) => {
+        query = e.target.value;
+        render();
+      });
+      $("#search").addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && searchMatches.length === 1) openDetail(searchMatches[0].id);
+        if (e.key === "Escape") {
+          e.target.value = query = "";
+          render();
+          e.target.blur();
+        }
+      });
       document.addEventListener("keydown", (e) => {
+        if (
+          e.key === "/" &&
+          !e.metaKey &&
+          !e.ctrlKey &&
+          !e.target.closest("input, textarea, select, [contenteditable]") &&
+          !document.querySelector("dialog[open]")
+        ) {
+          e.preventDefault();
+          $("#search").focus();
+          $("#search").select();
+          return;
+        }
         if (e.target.id === "detMsg" && e.key === "Enter" && (e.metaKey || e.ctrlKey))
           sendToSession();
       });
