@@ -7,6 +7,8 @@ export const MIN_WALLPAPER_OPACITY = 5;
 export const MAX_WALLPAPER_OPACITY = 60;
 export const DEFAULT_WALLPAPER_OPACITY = 18;
 export const MAX_WALLPAPER_BLUR = 20;
+export const MIN_WALLPAPER_ZOOM = 100;
+export const MAX_WALLPAPER_ZOOM = 300;
 const MAX_WALLPAPER_BYTES = 20 * 1024 * 1024;
 
 export interface WallpaperState {
@@ -14,7 +16,20 @@ export interface WallpaperState {
   readonly name: string | null;
   readonly opacity: number;
   readonly blur: number;
+  /** Which part of the picture shows, 0–100 on each axis; 50 is the centre. */
+  readonly x: number;
+  readonly y: number;
+  readonly zoom: number;
 }
+
+type WallpaperPrefs = Pick<WallpaperState, "opacity" | "blur" | "x" | "y" | "zoom">;
+const DEFAULT_PREFS: WallpaperPrefs = {
+  opacity: DEFAULT_WALLPAPER_OPACITY,
+  blur: 0,
+  x: 50,
+  y: 50,
+  zoom: MIN_WALLPAPER_ZOOM,
+};
 
 const DB_NAME = "app-wallpaper";
 const STORE = "wallpaper";
@@ -24,23 +39,40 @@ const LAYER_ID = "app-wallpaper-layer";
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
-function readPrefs(): { opacity: number; blur: number } {
+function normalizePrefs(raw: Partial<Record<keyof WallpaperPrefs, unknown>>): WallpaperPrefs {
+  const num = (value: unknown, fallback: number, min: number, max: number) => {
+    const n = Number(value ?? fallback);
+    return Number.isFinite(n) ? clamp(n, min, max) : fallback;
+  };
+  return {
+    opacity: num(raw.opacity, DEFAULT_PREFS.opacity, MIN_WALLPAPER_OPACITY, MAX_WALLPAPER_OPACITY),
+    blur: num(raw.blur, DEFAULT_PREFS.blur, 0, MAX_WALLPAPER_BLUR),
+    x: Math.round(num(raw.x, DEFAULT_PREFS.x, 0, 100) * 10) / 10,
+    y: Math.round(num(raw.y, DEFAULT_PREFS.y, 0, 100) * 10) / 10,
+    zoom: num(raw.zoom, DEFAULT_PREFS.zoom, MIN_WALLPAPER_ZOOM, MAX_WALLPAPER_ZOOM),
+  };
+}
+
+function readPrefs(): WallpaperPrefs {
   try {
-    const raw = JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as Partial<{
-      opacity: number;
-      blur: number;
-    }>;
-    return {
-      opacity: clamp(
-        Number(raw.opacity ?? DEFAULT_WALLPAPER_OPACITY),
-        MIN_WALLPAPER_OPACITY,
-        MAX_WALLPAPER_OPACITY,
-      ),
-      blur: clamp(Number(raw.blur ?? 0), 0, MAX_WALLPAPER_BLUR),
-    };
+    return normalizePrefs(JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}"));
   } catch {
-    return { opacity: DEFAULT_WALLPAPER_OPACITY, blur: 0 };
+    return DEFAULT_PREFS;
   }
+}
+
+/** Styles that place the picture; shared by the full-window layer and the settings preview. */
+export function wallpaperPlacement(
+  wallpaper: Pick<WallpaperState, "x" | "y" | "zoom" | "blur">,
+): Record<"backgroundPosition" | "transform" | "transformOrigin", string> {
+  // Blur spills past the edges; scaling a little more hides the soft border.
+  const scale = (wallpaper.zoom / 100) * (wallpaper.blur > 0 ? 1.05 : 1);
+  return {
+    backgroundPosition: `${wallpaper.x}% ${wallpaper.y}%`,
+    // Scaling around the same point keeps that edge pinned, so zoom pans on both axes.
+    transformOrigin: `${wallpaper.x}% ${wallpaper.y}%`,
+    transform: scale === 1 ? "" : `scale(${scale})`,
+  };
 }
 
 let state: WallpaperState = { url: null, name: null, ...readPrefs() };
@@ -77,7 +109,6 @@ function applyLayer() {
       inset: "0",
       pointerEvents: "none",
       zIndex: "2147483000",
-      backgroundPosition: "center",
       backgroundSize: "cover",
       backgroundRepeat: "no-repeat",
     });
@@ -85,9 +116,8 @@ function applyLayer() {
   }
   layer.style.backgroundImage = `url("${state.url}")`;
   layer.style.opacity = String(state.opacity / 100);
-  // Blur spills past the edges; scaling hides the soft border.
   layer.style.filter = state.blur > 0 ? `blur(${state.blur}px)` : "";
-  layer.style.transform = state.blur > 0 ? "scale(1.05)" : "";
+  Object.assign(layer.style, wallpaperPlacement(state));
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -145,17 +175,12 @@ export async function clearWallpaper(): Promise<void> {
   emit({ ...state, url: replaceUrl(null), name: null });
 }
 
-export function setWallpaperLook(look: { opacity?: number; blur?: number }): void {
-  const opacity = clamp(
-    look.opacity ?? state.opacity,
-    MIN_WALLPAPER_OPACITY,
-    MAX_WALLPAPER_OPACITY,
-  );
-  const blur = clamp(look.blur ?? state.blur, 0, MAX_WALLPAPER_BLUR);
+export function setWallpaperLook(look: Partial<WallpaperPrefs>): void {
+  const prefs = normalizePrefs({ ...state, ...look });
   try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify({ opacity, blur }));
+    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
   } catch {
     // Keeps working for this session.
   }
-  emit({ ...state, opacity, blur });
+  emit({ ...state, ...prefs });
 }
