@@ -381,7 +381,7 @@ def gitlab_items(errors, notices):
                 "dir": p["dir"], "ref": f"#{i['iid']}", "title": i["title"], "url": url,
                 "author": i["author"]["username"], "reason": "指派给我",
                 "chips": [{"t": l, "c": "muted"} for l in i.get("labels", [])[:3]],
-                "labels": i.get("labels", []),
+                "labels": i.get("labels", []), "milestone": (i.get("milestone") or {}).get("title"),
                 "updated": i["updated_at"], "excerpt": None,
                 "gl": {"type": "issue", "path": path, "iid": i["iid"]},
                 "actions": [
@@ -715,7 +715,7 @@ def github_items(errors):
             assoc_f = io.submit(ghj, ["api", f"repos/{repo}/pulls?state=open&per_page=100"])
             wait_f = io.submit(gh_waiting_runs, repo)
             issues_f = io.submit(ghj, ["issue", "list", "-R", repo, "--state", "open", "--assignee", me, "--limit", "100",
-                                       "--json", "number,title,url,author,labels,updatedAt"])
+                                       "--json", "number,title,url,author,labels,milestone,updatedAt"])
             disc_f = io.submit(gh_discussions, p, me, errors)
             assoc = {x["number"]: x.get("author_association") for x in assoc_f.result()}
             try:
@@ -736,6 +736,7 @@ def github_items(errors):
                     "author": (i.get("author") or {}).get("login", "?"), "reason": "指派给我",
                     "chips": [{"t": l["name"], "c": "muted"} for l in i.get("labels", [])[:3]],
                     "labels": [l["name"] for l in i.get("labels", [])],
+                    "milestone": (i.get("milestone") or {}).get("title"),
                     "updated": i["updatedAt"], "excerpt": None,
                     "gl": {"type": "issue", "forge": "github", "path": repo, "iid": i["number"]},
                     "actions": [

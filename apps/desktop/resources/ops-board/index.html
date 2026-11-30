@@ -351,6 +351,40 @@
         display: flex;
         gap: 6px;
       }
+      .chip.ms {
+        background: var(--todo-bg);
+        color: var(--todo);
+        font-weight: 600;
+      }
+      .ms-proj {
+        margin: 10px 2px 2px;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--text);
+      }
+      .ms-proj:first-child {
+        margin-top: 0;
+      }
+      .ms-head {
+        display: flex;
+        width: 100%;
+        gap: 6px;
+        align-items: center;
+        margin: 4px 0;
+        padding: 3px 6px;
+        border: 0;
+        background: var(--muted-bg);
+        color: var(--sub);
+        font-size: 12px;
+        text-align: left;
+        cursor: pointer;
+      }
+      .ms-head b {
+        color: var(--todo);
+      }
+      .ms-head .n {
+        margin-left: auto;
+      }
       .sortbar {
         display: flex;
         gap: 6px;
@@ -1282,6 +1316,48 @@
 
       const ISTATE = { doing: "进行中", blocked: "阻塞", todo: "待处理" };
       const ISTATE_CHIP = { doing: "ok", blocked: "bad", todo: "todo" };
+      // "SaveSlot M1 · 研发与官网就绪" → "M1"; titles without an M number keep their first words.
+      const msShort = (m) =>
+        m ? (m.match(/\bM\d+\b/)?.[0] ?? m.split(/\s*[·:：]\s*/)[0].slice(0, 12)) : "";
+      const msChip = (it) =>
+        it.milestone
+          ? `<span class="chip ms" title="里程碑：${esc(it.milestone)}">${esc(msShort(it.milestone))}</span>`
+          : "";
+      const msRank = (m) => {
+        const n = m?.match(/\bM(\d+)\b/);
+        return n ? Number(n[1]) : m ? 1e6 : 1e9;
+      };
+      // Issue column: one group per project, then per milestone (M1, M2 … ; no milestone last).
+      function issueGroups(list) {
+        const order = [...new Set(data.items.map((i) => i.project))];
+        const groups = new Map();
+        for (const it of list) {
+          const k = it.project + "\u0000" + (it.milestone || "");
+          if (!groups.has(k))
+            groups.set(k, { project: it.project, ms: it.milestone || "", items: [] });
+          groups.get(k).items.push(it);
+        }
+        const sorted = [...groups.values()].sort(
+          (a, b) =>
+            order.indexOf(a.project) - order.indexOf(b.project) ||
+            msRank(a.ms) - msRank(b.ms) ||
+            a.ms.localeCompare(b.ms),
+        );
+        let last = null;
+        return sorted
+          .map((g) => {
+            const key = "ms:" + g.project + ":" + g.ms;
+            const open = !expanded[key];
+            const projHead =
+              g.project !== last ? `<div class="ms-proj">${esc(g.project)}</div>` : "";
+            last = g.project;
+            const name = g.ms
+              ? `<b>${esc(msShort(g.ms))}</b> ${esc(g.ms.replace(/^.*?\bM\d+\b\s*[·:：]?\s*/, ""))}`
+              : "没有里程碑";
+            return `${projHead}<button class="ms-head" data-expand="${esc(key)}" title="${esc(g.ms || "没挂里程碑的 issue")}"><span>${open ? "▾" : "▸"}</span>${name}<span class="n">${g.items.length}</span></button>${open ? g.items.map(card).join("") : ""}`;
+          })
+          .join("");
+      }
       // Hand-set or label status first; otherwise a live board session means it's being worked on.
       const istate = (it) => it.istate || (launchActive(it.launch) ? "doing" : "todo");
       function istateTip(it) {
@@ -1337,7 +1413,7 @@
           ...(it.chips || []),
         ];
         return `<div class="card ${hot ? "hot" : ""} ${it.dismissed ? "dismissed" : ""}" data-card="${esc(it.id)}" title="点开看详情">
-    <div class="top"><span class="proj">${esc(it.project)}</span><span>${esc(it.ref)}</span><span>${esc(it.author)}</span><span class="age">${age(it.updated)}</span></div>
+    <div class="top"><span class="proj">${esc(it.project)}</span>${msChip(it)}<span>${esc(it.ref)}</span><span>${esc(it.author)}</span><span class="age">${age(it.updated)}</span></div>
     <div class="title">${it.url ? `<a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a>` : esc(it.title)}</div>
     <div class="reason">${esc(it.reason)}</div>
     ${chips.length ? `<div class="chips">${chips.map((c) => `<span class="chip ${esc(c.c)}"${c.tip ? ` title="${esc(c.tip)}"` : ""}>${esc(c.t)}</span>`).join("")}</div>` : ""}
@@ -1537,7 +1613,7 @@
           ? `<div class="part"><button data-expand="closed:${esc(a.id)}">${expanded["closed:" + a.id] ? "收起" : `已收尾的会话 ${a.closed.length}`}</button></div>`
           : "";
         return `<div class="card affair s${a.sev}" ${L.kind === "gone" ? "" : `data-card="${esc(L.id)}"`} title="${L.kind === "gone" ? "" : "点开看详情"}">
-    <div class="top"><span class="sev s${a.sev}" title="${esc(SEV_TIP[a.sev] || "")}">${SEV[a.sev] || "低"}</span><span class="proj">${esc(L.project || "")}</span><span>${esc(refs.join(" · ") || L.ref || "")}</span><span class="age">${L.updated ? age(L.updated) : ""}</span></div>
+    <div class="top"><span class="sev s${a.sev}" title="${esc(SEV_TIP[a.sev] || "")}">${SEV[a.sev] || "低"}</span><span class="proj">${esc(L.project || "")}</span>${msChip(L)}<span>${esc(refs.join(" · ") || L.ref || "")}</span><span class="age">${L.updated ? age(L.updated) : ""}</span></div>
     <div class="title">${L.url ? `<a href="${esc(L.url)}" target="_blank" rel="noopener">${esc(L.title)}</a>` : esc(L.title)}</div>
     <div class="stage ${a.stage.who === "你" ? "me" : ""}">${a.stage.who ? `<b>卡在${esc(a.stage.who)}</b> · ` : ""}${esc(a.stage.t)}</div>
     ${reply ? `<div class="result unread"><span class="new">新结果</span>${esc(plain(reply.reply).slice(0, 220))}</div>` : ""}
@@ -1673,7 +1749,9 @@
           )
             return "";
           const body = list.length
-            ? list.map(c.key === "sessions" ? sessCard : card).join("")
+            ? c.key === "issue" && !q
+              ? issueGroups(list)
+              : list.map(c.key === "sessions" ? sessCard : card).join("")
             : `<div class="empty">${c.key === "act" ? "没有要你处理的 🎉" : "空"}</div>`;
           const count = c.key === "issue" ? by.issue.length : list.length;
           return `<section class="col"><h2>${esc(c.name)} <span class="n">${count}</span>${c.hint ? `<span class="hint">${esc(c.hint)}</span>` : ""}</h2>${tabs}${body}</section>`;
