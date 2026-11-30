@@ -1328,7 +1328,7 @@
         return n ? Number(n[1]) : m ? 1e6 : 1e9;
       };
       // Issue column: one group per project, then per milestone (M1, M2 … ; no milestone last).
-      function issueGroups(list) {
+      function issueGroups(list, projHeads = true) {
         const order = [...new Set(data.items.map((i) => i.project))];
         const groups = new Map();
         for (const it of list) {
@@ -1349,7 +1349,7 @@
             const key = "ms:" + g.project + ":" + g.ms;
             const open = !expanded[key];
             const projHead =
-              g.project !== last ? `<div class="ms-proj">${esc(g.project)}</div>` : "";
+              projHeads && g.project !== last ? `<div class="ms-proj">${esc(g.project)}</div>` : "";
             last = g.project;
             const name = g.ms
               ? `<b>${esc(msShort(g.ms))}</b> ${esc(g.ms.replace(/^.*?\bM\d+\b\s*[·:：]?\s*/, ""))}`
@@ -1562,6 +1562,22 @@
         a.open.some((s) => BUSY.includes(s.status) || s.status === "waiting" || freshResult(s));
       const sessLabel = (s) =>
         `${s.label || "会话"} · ${STATUS[s.status] || s.status || ""}${s.unread ? " · 新结果" : ""}`;
+      // 按里程碑: one column per project, its open issues grouped by milestone.
+      function milestoneBoard(q) {
+        const issues = data.items
+          .filter((i) => i.kind === "issue" && (q ? matchQuery(i, q) : !i.dismissed))
+          .sort((a, b) => (itemNumber(b) ?? -1) - (itemNumber(a) ?? -1));
+        const projects = [...new Set(issues.map((i) => i.project))];
+        if (!projects.length)
+          return `<section class="col"><div class="empty">${q ? "没有匹配的 issue" : "没有指派给你的 issue"}</div></section>`;
+        return projects
+          .map((pr) => {
+            const list = issues.filter((i) => i.project === pr);
+            const ms = new Set(list.map((i) => i.milestone || "")).size;
+            return `<section class="col"><h2>${esc(pr)} <span class="n">${list.length}</span><span class="hint">${ms} 个分组 · 点组头收起</span></h2>${issueGroups(list, false)}</section>`;
+          })
+          .join("");
+      }
       function partItem(it) {
         const bad = (it.chips || []).filter((c) => c.c === "bad" || c.c === "warn").slice(0, 2);
         const kind =
@@ -1757,7 +1773,7 @@
           return `<section class="col"><h2>${esc(c.name)} <span class="n">${count}</span>${c.hint ? `<span class="hint">${esc(c.hint)}</span>` : ""}</h2>${tabs}${body}</section>`;
         }).join("");
         const n = (k) => data.items.filter((i) => i.col === k && !i.dismissed).length;
-        $("#stats").hidden = view === "affairs";
+        $("#stats").hidden = view !== "types";
         $("#stats").innerHTML =
           `<span class="hot">待我 <b>${n("act")}</b></span><span>可合 <b>${n("merge")}</b></span><span>等别人 <b>${n("wait")}</b></span><span>会话 <b>${data.sessions.filter((s) => s.status === "running" || s.status === "waiting").length}</b></span>`;
         $("#updated").textContent = data.refreshing
@@ -1798,6 +1814,7 @@
         const viewBtns = [
           ["affairs", "按事情"],
           ["types", "按类型"],
+          ["milestones", "按里程碑"],
         ]
           .map(
             ([k, t]) => `<button class="${view === k ? "on" : ""}" data-view="${k}">${t}</button>`,
@@ -1822,6 +1839,9 @@
                   `<button class="${affairSort === k ? "on" : ""}" data-asort="${k}">${t}</button>`,
               )
               .join("")}</span>`;
+        } else if (view === "milestones") {
+          $("#board").innerHTML = milestoneBoard(q);
+          $("#filters").innerHTML = viewBtns;
         } else $("#filters").innerHTML = viewBtns + $("#filters").innerHTML;
         document.title = (n("act") ? `(${n("act")}) ` : "") + "工作看板";
         renderReleaseButton();
